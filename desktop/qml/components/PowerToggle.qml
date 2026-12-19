@@ -4,7 +4,9 @@ import QtQuick.Shapes
 // Large pill switch for the primary action, modelled on the reference control
 // bar. When off the handle sits on the left and covers the mic icon; when on
 // the track turns accent and the handle slides right. While the engine is
-// loading it shows a spinner and a "正在启动…" label.
+// loading it shows a spinner and a "正在启动…" label. Hover and press tint
+// the pill for immediate feedback; keyboard users can Tab to it and press
+// Space/Enter. The pill itself is the tooltip anchor.
 Item {
     id: root
 
@@ -17,15 +19,64 @@ Item {
     property bool tooltipAbove: false
     signal toggled()
 
+    readonly property bool hovered: mouse.containsMouse || pointer.hovered
+    readonly property bool pressed: mouse.pressed
+    readonly property string labelText: root.busy
+        ? root.busyText : (root.on ? root.onText : root.offText)
+    property bool keyboardFocus: false
+    property bool _pointerFocus: false
+
     implicitWidth: 200
     implicitHeight: 56
+    activeFocusOnTab: true
+
+    Accessible.role: Accessible.Button
+    Accessible.name: root.labelText
+    Accessible.checkable: true
+    Accessible.checked: root.on
+    Accessible.focusable: true
+    Accessible.focused: root.activeFocus
+    Accessible.pressed: root.pressed
+    Accessible.onPressAction: root.toggled()
+
+    onActiveFocusChanged: {
+        if (!root.activeFocus)
+            root.keyboardFocus = false
+        else
+            root.keyboardFocus = !root._pointerFocus
+    }
+
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return
+                || event.key === Qt.Key_Enter) {
+            if (!event.isAutoRepeat) {
+                root.keyboardFocus = true
+                root.toggled()
+            }
+            event.accepted = true
+        }
+    }
+
+    scale: root.pressed ? 0.985 : 1.0
+    Behavior on scale {
+        NumberAnimation { duration: Theme.durFast; easing.type: Theme.easing }
+    }
+
+    HoverHandler {
+        id: pointer
+        cursorShape: Qt.PointingHandCursor
+    }
 
     Rectangle {
         anchors.fill: parent
         radius: height / 2
-        color: root.on ? Theme.accent : Theme.glassStrong
+        color: root.on
+               ? (root.pressed ? Theme.accentPressed
+                  : (root.hovered ? Theme.accentHover : Theme.accent))
+               : (root.pressed ? Theme.flatButtonPressed
+                  : (root.hovered ? Theme.flatButtonHover : Theme.flatButton))
         border.width: 1
-        border.color: root.on ? Theme.glassHighlight : Theme.glassBorder
+        border.color: root.on ? Theme.accent : Theme.flatBorder
         Behavior on color {
             ColorAnimation { duration: Theme.durNormal }
         }
@@ -36,9 +87,13 @@ Item {
         anchors.leftMargin: 20
         anchors.verticalCenter: parent.verticalCenter
         name: root.icon
-        color: root.on ? Theme.accentText : Theme.textSecondary
+        color: root.on ? Theme.accentText
+                        : (root.hovered ? Theme.textPrimary : Theme.textSecondary)
         implicitWidth: 22
         implicitHeight: 22
+        Behavior on color {
+            ColorAnimation { duration: Theme.durFast }
+        }
     }
 
     Text {
@@ -47,9 +102,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 56
         anchors.verticalCenter: parent.verticalCenter
-        text: root.busy
-              ? root.busyText
-              : (root.on ? root.onText : root.offText)
+        text: root.labelText
         color: root.on ? Theme.accentText : Theme.textPrimary
         font.pixelSize: Theme.fontBody
         font.weight: Font.DemiBold
@@ -64,9 +117,16 @@ Item {
         radius: height / 2
         y: (parent.height - height) / 2
         x: root.on ? parent.width - width - 6 : 6
-        color: root.on ? "#FFFFFF" : (Theme.dark ? "#3A3A42" : "#FFFFFF")
+        color: root.on ? "#FFFFFF"
+                         : (Theme.dark ? (root.hovered ? "#3A3F4A" : "#323640")
+                                       : (root.hovered ? "#FFFFFF" : "#F2F5FA"))
+        border.width: root.on ? 0 : 1
+        border.color: Theme.flatBorder
         Behavior on x {
             NumberAnimation { duration: Theme.durNormal; easing.type: Theme.easing }
+        }
+        Behavior on color {
+            ColorAnimation { duration: Theme.durFast }
         }
 
         Row {
@@ -105,7 +165,7 @@ Item {
             }
 
             ShapePath {
-                strokeColor: root.on ? Theme.accentText : Theme.accent
+                strokeColor: Theme.accent
                 strokeWidth: 2.6
                 fillColor: "transparent"
                 capStyle: ShapePath.RoundCap
@@ -123,13 +183,37 @@ Item {
         }
     }
 
+    // Keyboard-only focus ring so the primary action is obvious after Tab.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: height / 2
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.accent
+        visible: root.keyboardFocus
+        z: 5
+    }
+
     MouseArea {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.toggled()
+        onPressed: root._pointerFocus = true
+        onReleased: root._pointerFocus = false
+        onClicked: {
+            root._pointerFocus = true
+            root.forceActiveFocus()
+            root.keyboardFocus = false
+            root._pointerFocus = false
+            root.toggled()
+        }
     }
 
-    Tooltip { anchorItem: mouse; text: root.on ? root.onText : root.offText; above: root.tooltipAbove }
+    Tooltip {
+        anchorItem: root
+        text: root.labelText
+        above: root.tooltipAbove
+    }
 }

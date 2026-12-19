@@ -1,0 +1,28 @@
+Intel OpenMP Runtime libraries shipped in LibTorch 2.5.1+cpu
+============================================================
+
+Files in the release (runtime\torch\):
+  libiomp5md.dll      12,503,112 bytes  SHA-256 7f37e24b28383b21a06a198927c3adda2f0e3a780d553922b3819220e84f7615
+  libiompstubs5md.dll     41,992 bytes  SHA-256 c649831e9cc5fdbf6863dad2de9fae765dba09142a0c16782809f85d80a0aee0
+
+libiomp5md.dll version resource: file version 20240320; product name
+"Intel(R) OpenMP* Runtime Library"; company Intel Corporation;
+Copyright (C) 1997-2024, Intel Corporation. All rights reserved.
+
+Source: these unmodified DLLs are part of the official PyTorch / LibTorch
+2.5.1+cpu Windows shared-with-deps distribution (build a8d6afb...). They are
+runtime dependencies of torch_cpu.dll and are redistributed here as part of
+that official LibTorch distribution.
+
+License status and limitation:
+  The Intel OpenMP runtime is NOT covered by PyTorch's BSD-3-Clause license
+  (it is not listed in pytorch-BSD-3-Clause.txt). Intel Corporation's own
+  license terms apply to these Intel runtime binaries. At the time of this
+  audit (2026-12-19) the LibTorch archive and this repository did not contain
+  a standalone official Intel license text for these two files, and we did
+  not reproduce or invent one. The authoritative terms should be obtained
+  from Intel / the official PyTorch distribution (for example the current
+  intel-openmp package at https://pypi.org/project/intel-openmp/ or the Intel
+  oneAPI OpenMP runtime distribution) and, if required, reviewed with counsel
+  before commercial release. This file records the known facts and the open
+  documentation limitation; it is not a substitute for Intel's license text.

@@ -14,6 +14,11 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QStandardPaths>
+#include <QQuickWindow>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <dwmapi.h>
+#endif
 
 namespace {
 
@@ -29,20 +34,24 @@ void configure_bundled_environment() {
         QStringLiteral("portable")
     );
 
-    const auto bundled_python = application_dir.filePath(
-        QStringLiteral("python/python.exe")
+    // Native runtime: panda_host.exe and the LibTorch/audio runtime DLLs ship
+    // beside the UI executable (Windows resolves DLLs from the exe directory).
+    // In a source-tree developer run PANDA_HOST and PANDA_MEANVC2_ROOT are
+    // supplied by scripts/run_dev_desktop.ps1 instead.
+    const auto bundled_host = application_dir.filePath(
+        QStringLiteral("panda_host.exe")
     );
-    if (QFileInfo::exists(bundled_python)) {
-        set_environment_if_empty("PANDA_PYTHON", bundled_python);
+    if (QFileInfo::exists(bundled_host)) {
+        set_environment_if_empty("PANDA_HOST", bundled_host);
     }
 
-    const auto bundled_meanvc2 = application_dir.filePath(
-        QStringLiteral("MeanVC2")
+    const auto bundled_models = application_dir.filePath(
+        QStringLiteral("models")
     );
-    if (QFileInfo::exists(
-            QDir(bundled_meanvc2).filePath(QStringLiteral("runtime/run_rt.py"))
-        )) {
-        set_environment_if_empty("PANDA_MEANVC2_ROOT", bundled_meanvc2);
+    if (QFileInfo::exists(QDir(bundled_models).filePath(
+            QStringLiteral("preprocess/ckpts/fastu2pp_160ms.pt")
+        ))) {
+        set_environment_if_empty("PANDA_MEANVC2_ROOT", bundled_models);
     }
 
     if (QFileInfo::exists(portable_marker)) {
@@ -75,26 +84,6 @@ void configure_bundled_environment() {
         }
     }
 
-    const auto bundled_modules = application_dir.filePath(
-        QStringLiteral("share/python")
-    );
-    if (!QFileInfo::exists(bundled_modules)) {
-        return;
-    }
-
-    if (!qEnvironmentVariableIsSet("PYTHONDONTWRITEBYTECODE")) {
-        qputenv("PYTHONDONTWRITEBYTECODE", "1");
-    }
-
-    auto python_paths = qEnvironmentVariable("PYTHONPATH")
-                            .split(QDir::listSeparator(), Qt::SkipEmptyParts);
-    if (!python_paths.contains(bundled_modules, Qt::CaseInsensitive)) {
-        python_paths.prepend(bundled_modules);
-        qputenv(
-            "PYTHONPATH",
-            python_paths.join(QDir::listSeparator()).toUtf8()
-        );
-    }
 }
 
 }  // namespace
@@ -162,6 +151,24 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
+#ifdef Q_OS_WIN
+    // Windows 11 native rounded corners. Keep the window opaque (see Main.qml
+    // color) and avoid per-pixel-alpha QML layer masks: DWM handles the outer
+    // contour with proper antialiasing and a native shadow, including while the
+    // window is moved or resized. On older Windows this attribute is ignored.
+    if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst())) {
+        const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+        constexpr DWORD kDwmwaWindowCornerPreference = 33;
+        constexpr int kDwmwcpRound = 2;
+        const int corner_preference = kDwmwcpRound;
+        DwmSetWindowAttribute(
+            hwnd,
+            kDwmwaWindowCornerPreference,
+            &corner_preference,
+            sizeof(corner_preference)
+        );
+    }
+#endif
+
     return application.exec();
 }
-

@@ -1,0 +1,38 @@
+FFmpeg 7.1 libraries distributed with the Qt 6.8.3 runtime
+==========================================================
+
+Files in the release (runtime\qt\bin\):
+  avcodec-61.dll    13,599,880 bytes  (file version 61.19.100)
+  avformat-61.dll    2,582,664 bytes
+  avutil-59.dll      1,162,376 bytes
+  swresample-5.dll     243,848 bytes
+  swscale-8.dll        750,216 bytes
+
+These are separate, dynamically loaded libraries deployed unmodified by
+windeployqt from the official Qt 6.8.3 Windows package. They remain separate,
+replaceable files in runtime\qt\bin and are not linked statically into
+Panda's executables.
+
+License: GNU Lesser General Public License, version 2.1 or later
+(LGPL-2.1-or-later).
+
+Evidence from the binaries themselves (read 2026-12-19):
+  The embedded FFmpeg configuration string includes:
+    --enable-shared --disable-static --disable-programs --disable-doc
+  No --enable-gpl, --enable-version3 or --enable-nonfree option is present.
+  avcodec-61.dll contains the string:
+    libavcodec license: LGPL version 2.1 or later
+
+Copyright (C) 2000-2024 the FFmpeg developers / FFmpeg Project.
+FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
+
+Full texts:
+  ffmpeg-LICENSE.md            - FFmpeg n7.1 LICENSE.md
+  ffmpeg-COPYING.LGPLv2.1.txt  - GNU Lesser General Public License 2.1
+
+Corresponding source: FFmpeg 7.1 source code is published by the FFmpeg
+project at https://github.com/FFmpeg/FFmpeg/tree/n7.1 (and https://ffmpeg.org).
+Qt 6.8.3's official Windows binary distribution is the source of these
+bundled DLLs; Qt's qtmultimedia project page for tag v6.8.3 is
+https://github.com/qt/qtmultimedia/tree/v6.8.3 . FFmpeg 7.1 itself is
+published by the FFmpeg project at the upstream tag linked above.

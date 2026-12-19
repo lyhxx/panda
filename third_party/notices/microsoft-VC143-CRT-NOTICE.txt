@@ -1,0 +1,29 @@
+Microsoft Visual C++ 2022 (VC143) C++ Runtime - app-local DLLs
+==============================================================
+
+Files in the release (runtime\crt\):
+  concrt140.dll
+  msvcp140.dll
+  msvcp140_1.dll
+  msvcp140_2.dll
+  msvcp140_atomic_wait.dll
+  msvcp140_codecvt_ids.dll
+  vccorlib140.dll
+  vcruntime140.dll
+  vcruntime140_1.dll
+  vcruntime140_threads.dll
+
+File family version: 14.44.x (Visual Studio 2022 14.44 redistributable,
+e.g. msvcp140.dll 14.44.35211.0).
+Copyright: Microsoft Corporation. All rights reserved.
+Source: copied by scripts\package_native_windows.ps1 from the Visual Studio
+2022 Build Tools redistributable directory (Microsoft.VC143.CRT).
+
+These are proprietary Microsoft redistributable components, not open-source
+software and not covered by Panda's Apache-2.0 license. Microsoft's Visual
+Studio license terms permit redistribution of the unmodified redistributable
+files together with an application, subject to their conditions (see the
+Microsoft Visual Studio license terms at https://visualstudio.microsoft.com/license-terms/
+and the redist.txt / Redistributable Code list installed with Visual Studio).
+No Microsoft EULA text is reproduced here; this notice records the copyright
+owner, the file list and the origin of the binaries.

@@ -1,7 +1,17 @@
-熊猫变声器 (Panda Voice Changer)
+Panda Voice Changer (熊猫变声器)
 Copyright 2026 lyhxx and Panda contributors
 
-This product includes software developed by the Panda contributors.
+This product includes software developed by the Panda contributors
+and is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Third-party components are listed in README.md; license texts are shipped
-in third_party/notices/.
+Third-party components distributed with the native Windows release are
+listed, with versions, licenses and modification notes, in
+docs/THIRD_PARTY_NOTICES.md. The corresponding license texts are shipped
+in docs/notices/ inside each release archive and kept in
+third_party/notices/ in the source repository.
+
+The built-in test voice pack "小晴" (voices/testfemale) contains a
+reference recording provided by the user, who confirmed that they own
+it or have obtained permission to distribute it with the main public
+package, and project-created artwork; see voices/testfemale/LICENSES.json
+and docs/THIRD_PARTY_NOTICES.md for provenance and use notes.

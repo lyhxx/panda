@@ -13,6 +13,7 @@ ComboBox {
     // breaks a plain currentIndex binding; syncing explicitly avoids a combo
     // that silently stops following the state.
     property var desiredValue
+    property string accessibleName: ""
 
     function syncCurrentIndex() {
         if (desiredValue === undefined || desiredValue === null) {
@@ -35,18 +36,30 @@ ComboBox {
 
     font.pixelSize: Theme.fontBody
     font.family: Theme.fontFamily
-    implicitHeight: 36
+    implicitHeight: 38
     implicitWidth: 200
     padding: 0
     hoverEnabled: true
+
+    Accessible.name: control.accessibleName.length > 0
+                     ? control.accessibleName : control.displayText
+    Accessible.focusable: true
+    Accessible.focused: control.activeFocus
+
+    HoverHandler {
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
 
     background: Rectangle {
         radius: Theme.radiusControl
         color: !control.enabled
                ? Theme.controlDisabled
-               : (control.hovered && !control.popup.visible ? Theme.controlHover : Theme.control)
-        border.width: 1
-        border.color: control.activeFocus || control.popup.visible ? Theme.accent : Theme.controlBorder
+               : (control.down ? Theme.flatButtonPressed
+                  : (control.hovered && !control.popup.visible ? Theme.flatButtonHover : Theme.flatButton))
+        border.width: control.activeFocus || control.popup.visible ? 1.5 : 1
+        border.color: control.activeFocus || control.popup.visible
+                      ? Theme.accent
+                      : (control.hovered && control.enabled ? Theme.flatBorderStrong : Theme.flatBorder)
         Behavior on color {
             ColorAnimation { duration: Theme.durFast }
         }
@@ -84,9 +97,14 @@ ComboBox {
         required property var model
 
         width: control.width
-        height: 34
+        height: 36
         padding: 0
+        hoverEnabled: true
         highlighted: control.highlightedIndex === index
+
+        HoverHandler {
+            cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
 
         // Qt's default ComboBox delegate wires selection + activated(); with a
         // custom delegate that wiring is lost, so clicking an entry changed the
@@ -111,7 +129,7 @@ ComboBox {
 
         background: Rectangle {
             radius: Theme.radiusSmall
-            color: entry.highlighted ? Theme.hoverOverlay : "transparent"
+            color: (entry.highlighted || entry.hovered) ? Theme.hoverOverlay : "transparent"
         }
 
         Icon {

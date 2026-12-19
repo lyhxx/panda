@@ -19,6 +19,12 @@ enum class ErrorCode {
     limit_exceeded,
     install_failed,
     not_found,
+    // New values are appended so the numeric codes QML mirrors stay stable.
+    // A cooperative install cancel; no pack was (re)placed by this attempt.
+    cancelled,
+    // The ZIP holds a layout the installer does not recognise (for example
+    // nested folders deeper than one level, or several top-level items).
+    invalid_archive_layout,
 };
 
 struct Status {
@@ -39,4 +45,3 @@ struct Status {
 };
 
 }  // namespace panda
-

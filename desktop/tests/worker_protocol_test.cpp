@@ -7,8 +7,6 @@
 
 using panda::desktop::RealtimeOptions;
 using panda::desktop::build_realtime_arguments;
-using panda::desktop::build_preview_arguments;
-using panda::desktop::build_mic_test_arguments;
 using panda::desktop::clamp_denoise_level;
 using panda::desktop::clamp_gate_db;
 using panda::desktop::clamp_latency;
@@ -54,8 +52,6 @@ private slots:
     void clamps_the_input_gain();
     void clamps_the_monitor_gain();
     void decides_when_to_restart_a_crashed_worker();
-    void builds_the_preview_invocation();
-    void builds_the_microphone_test_invocation();
     void includes_denoise_only_when_enabled();
     void clamps_the_denoise_level();
 };
@@ -67,10 +63,10 @@ void WorkerProtocolTest::builds_the_module_invocation() {
 
     const auto arguments = build_realtime_arguments(options);
 
-    QCOMPARE(arguments.at(0), QStringLiteral("-m"));
-    // The worker is launched directly (single process) so stopping the job
-    // actually kills it instead of leaving a child holding the microphone.
-    QCOMPARE(arguments.at(1), QStringLiteral("panda_infer.realtime_worker"));
+    // Native host argv: no Python interpreter or -m module switch.
+    QVERIFY(!arguments.contains(QStringLiteral("-m")));
+    QVERIFY(!arguments.contains(QStringLiteral("panda_infer.realtime_worker")));
+    QCOMPARE(arguments.at(0), QStringLiteral("--meanvc2-root"));
     QCOMPARE(
         value_of(arguments, QStringLiteral("--meanvc2-root")),
         QStringLiteral("D:/MeanVC2")
@@ -283,41 +279,6 @@ void WorkerProtocolTest::decides_when_to_restart_a_crashed_worker() {
     QVERIFY(!should_restart_realtime(true, 1, true, 0));
     QVERIFY(!should_restart_realtime(false, 0, false, 0));
     QVERIFY(!should_restart_realtime(false, 1, true, 3));
-}
-
-void WorkerProtocolTest::builds_the_preview_invocation() {
-    const auto arguments = build_preview_arguments(
-        QStringLiteral("D:/voices/manbo"),
-        7
-    );
-
-    QCOMPARE(arguments.at(0), QStringLiteral("-m"));
-    QCOMPARE(arguments.at(1), QStringLiteral("panda_cli"));
-    QCOMPARE(arguments.at(2), QStringLiteral("preview"));
-    QCOMPARE(
-        value_of(arguments, QStringLiteral("--voice-pack")),
-        QStringLiteral("D:/voices/manbo")
-    );
-    QCOMPARE(
-        value_of(arguments, QStringLiteral("--output-device")),
-        QStringLiteral("7")
-    );
-}
-
-void WorkerProtocolTest::builds_the_microphone_test_invocation() {
-    const auto arguments = build_mic_test_arguments(3, 8);
-
-    QCOMPARE(arguments.at(0), QStringLiteral("-m"));
-    QCOMPARE(arguments.at(1), QStringLiteral("panda_cli"));
-    QCOMPARE(arguments.at(2), QStringLiteral("mic-test"));
-    QCOMPARE(
-        value_of(arguments, QStringLiteral("--input-device")),
-        QStringLiteral("3")
-    );
-    QCOMPARE(
-        value_of(arguments, QStringLiteral("--output-device")),
-        QStringLiteral("8")
-    );
 }
 
 void WorkerProtocolTest::includes_denoise_only_when_enabled() {

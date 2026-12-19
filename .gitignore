@@ -13,3 +13,4 @@ CMakeUserPresets.json
 *.log
 *.tmp
 
+local_private_voices/

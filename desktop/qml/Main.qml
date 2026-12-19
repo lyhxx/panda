@@ -13,7 +13,10 @@ ApplicationWindow {
     minimumHeight: 640
     visible: true
     title: productName
-    color: "transparent"
+    // Opaque surface: Windows 11 DWM rounds the native top-level HWND. We no
+    // longer use per-pixel-alpha rounded QML masks (those layered textures left
+    // stale/black shards and fringes at the corners while dragging).
+    color: Theme.window
     // Qt.FramelessWindowHint alone leaves the style without WS_MINIMIZEBOX,
     // so Windows refuses to minimize the window from the taskbar (the
     // title-bar button still worked because it calls showMinimized() itself).
@@ -55,10 +58,103 @@ ApplicationWindow {
            || AppState.selectedPack.replace(/\\/g, "/").split("/").pop())
         : qsTr("未选择音色")
 
+    // Short device labels for the flat live console. Full names stay in the
+    // Settings device pickers; here "麦克风阵列"/"耳机" is enough at a glance.
+    function shortDeviceName(name) {
+        const cut = name.indexOf(" (")
+        return cut > 0 ? name.substring(0, cut) : name
+    }
+
+    readonly property string inputDeviceLabel: {
+        const raw = AppState.deviceNameOf(realtimeController.inputDevices,
+                                          AppState.selectedInputDevice)
+        if (raw.length > 0) {
+            return root.shortDeviceName(raw)
+        }
+        return realtimeController.inputDevices.length > 0
+                ? qsTr("未选择输入") : qsTr("正在检测设备…")
+    }
+
+    readonly property string outputDeviceLabel: {
+        const raw = AppState.deviceNameOf(realtimeController.outputDevices,
+                                          AppState.selectedOutputDevice)
+        if (raw.length > 0) {
+            return root.shortDeviceName(raw)
+        }
+        return realtimeController.outputDevices.length > 0
+                ? qsTr("不输出") : qsTr("正在检测设备…")
+    }
+
     readonly property bool monitorOn: AppState.selectedMonitorDevice >= 0
     readonly property bool outputIsVirtual: AppState.selectedOutputDevice >= 0
         && AppState.deviceIsVirtual(realtimeController.outputDevices,
                                     AppState.selectedOutputDevice)
+
+    // ---- Compact runtime status (pinned above the primary action) --------
+    readonly property bool realtimeBusy: realtimeController.running
+        && !realtimeController.ready
+    readonly property bool realtimeReconnecting: realtimeController.reconnectAttempts > 0
+        && (realtimeController.status.indexOf("重连") >= 0
+            || realtimeController.status.indexOf("异常") >= 0)
+    // The pinned status card is for actionable feedback only: startup progress,
+    // reconnect, live stats, failures, or a stopped-realtime reason. Idle standby
+    // and normal preview messages (正在试听音色/已暂停试听/试听完成) are hidden;
+    // errors such as "试听失败：…" / "参考音频不存在" still surface because they
+    // are returned by realtimeController.status and marked by runtimeStatusError.
+    readonly property bool runtimeStatusVisible: realtimeController.running
+        || root.realtimeBusy
+        || root.realtimeReconnecting
+        || realtimeController.reconnectAttempts > 0
+        || root.runtimeStatusText.indexOf(qsTr("实时变声已停止")) >= 0
+        || root.runtimeStatusError
+
+    readonly property bool runtimeStatsVisible: realtimeController.running
+        && realtimeController.ready && realtimeController.hasStats
+    readonly property string runtimeStatusText: realtimeController.status.length > 0
+        ? realtimeController.status
+        : (root.realtimeBusy ? qsTr("正在启动实时变声")
+           : (realtimeController.running ? qsTr("实时变声运行中") : qsTr("待机")))
+
+    function statusIsError(text) {
+        if (!text || text.length === 0) {
+            return false
+        }
+        const markers = ["失败", "不存在", "缺少", "未配置", "请先", "无处输出",
+                         "已停止自动重连", "无法", "错误", "无效", "未找到", "不可用"]
+        for (let i = 0; i < markers.length; ++i) {
+            if (text.indexOf(markers[i]) >= 0) {
+                return true
+            }
+        }
+        return false
+    }
+
+    readonly property bool runtimeStatusError: root.statusIsError(root.runtimeStatusText)
+    readonly property bool runtimeStatusWarning: !root.runtimeStatusError
+        && root.realtimeReconnecting
+    readonly property color runtimeStatusTone: {
+        if (root.runtimeStatusError) {
+            return Theme.danger
+        }
+        if (root.runtimeStatusWarning) {
+            return Theme.warning
+        }
+        if (root.realtimeBusy || realtimeController.running
+                || root.runtimeStatusText.indexOf("正在") >= 0
+                || root.runtimeStatusText.indexOf("试听") >= 0) {
+            return Theme.accent
+        }
+        if (root.runtimeStatusText.indexOf("完成") >= 0) {
+            return Theme.success
+        }
+        if (root.runtimeStatusText.indexOf("已停止") >= 0) {
+            return Theme.textTertiary
+        }
+        return Theme.textSecondary
+    }
+    readonly property bool runtimeLatencyHigh: realtimeController.latencyMs >= 80
+    readonly property string runtimeStabilityText: realtimeController.overrun
+        ? qsTr("过载") : qsTr("稳定")
 
     function monitorDeviceName() {
         const id = AppState.selectedMonitorDevice
@@ -103,6 +199,16 @@ ApplicationWindow {
         realtimeController.monitorGainDb = saved.monitorGainDb
         realtimeController.denoise = saved.denoise
         realtimeController.denoiseLevel = saved.denoiseLevel
+        // A fresh install (or a save pointing at a removed pack) still needs a
+        // valid voice selected. A still-existing saved choice is kept; only a
+        // missing/empty selection falls back to the first available pack.
+        AppState.reconcilePackSelection(packListModel)
+        if (AppState.selectedPack.length === 0 && packListModel.count > 0) {
+            const firstPack = packListModel.firstFolder()
+            if (firstPack.length > 0) {
+                AppState.selectedPack = firstPack
+            }
+        }
     }
 
     // The pending key is the last CONFIRMED identity of a device, so it wins
@@ -170,6 +276,9 @@ ApplicationWindow {
             realtimeController.stop()
             return
         }
+        // Do not leave the reference录音 audition playing behind a live session:
+        // once conversion starts the card's preview button is disabled.
+        realtimeController.stopPreview()
         realtimeController.startRealtime(
             AppState.selectedPack,
             AppState.selectedModel,
@@ -195,11 +304,12 @@ ApplicationWindow {
             : fallback
     }
 
-    // Keep a live microphone meter running while the audio settings are shown,
-    // so the user does not need to start a conversion just to see input level.
+    // Audio controls (and their input meter) now live on the right of the main
+    // window, so feed the microphone while the window is actually on screen
+    // and idle. Stop as soon as a conversion starts or the window is minimized.
     function syncMicMonitor() {
-        const watching = AppState.settingsOpen
-                         && AppState.settingsTab === "audio"
+        const watching = root.visible
+                         && root.visibility !== Window.Minimized
                          && !realtimeController.running
                          && AppState.selectedInputDevice >= 0
         if (watching) {
@@ -223,6 +333,8 @@ ApplicationWindow {
         realtimeController.refreshDevices()
         syncMicMonitor()
     }
+
+    onVisibilityChanged: root.syncMicMonitor()
 
     onClosing: {
         persistSettings()
@@ -325,8 +437,6 @@ ApplicationWindow {
     Connections {
         target: AppState
 
-        function onSettingsOpenChanged() { root.syncMicMonitor() }
-        function onSettingsTabChanged() { root.syncMicMonitor() }
         function onSelectedPackChanged() {
             // The speaker embedding is baked in at startup, so switching the
             // voice needs a reload; do it automatically if we are running.
@@ -373,15 +483,23 @@ ApplicationWindow {
     }
 
     // ---- Window frame ----------------------------------------------------
+    // Flat UI pass: the approved blue/pink/green moving backdrop remains the
+    // only atmosphere. Foreground is calm flat white cards with thin cool
+    // borders and rounded corners -- no gradients, glass sheen or heavy shadow.
     Rectangle {
         id: windowFrame
         anchors.fill: parent
-        radius: Theme.radiusWindow
-        color: "transparent"
+        radius: 0
+        color: Theme.window
         clip: true
 
+        // The approved moving backdrop fills the whole window. Native Windows
+        // 11 DWM rounds the top-level window; no custom rounded QML layer mask
+        // is stacked here anymore, so there is no stale blue/black corner
+        // residue or jagged/aliased fringe when the window is dragged.
         GlassBackground {
             anchors.fill: parent
+            ambientRunning: root.visible && root.visibility !== Window.Minimized
         }
 
         ColumnLayout {
@@ -391,7 +509,7 @@ ApplicationWindow {
             // ---- Top bar -------------------------------------------------
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 64
+                Layout.preferredHeight: 68
 
                 MouseArea {
                     anchors.fill: parent
@@ -400,16 +518,16 @@ ApplicationWindow {
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 18
-                    anchors.rightMargin: 12
-                    spacing: Theme.space3
+                    anchors.leftMargin: 24
+                    anchors.rightMargin: 16
+                    spacing: 10
 
                     Image {
                         source: "qrc:/assets/logo.png"
                         sourceSize.width: 64
                         sourceSize.height: 64
-                        Layout.preferredWidth: 38
-                        Layout.preferredHeight: 38
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
                         Layout.alignment: Qt.AlignVCenter
                         smooth: true
                         mipmap: true
@@ -418,10 +536,29 @@ ApplicationWindow {
                     Text {
                         text: productName
                         color: Theme.textPrimary
-                        font.pixelSize: 18
+                        font.pixelSize: 19
                         font.weight: Font.DemiBold
                         font.family: Theme.fontFamily
                         Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignVCenter
+                        implicitHeight: 24
+                        implicitWidth: versionLabel.implicitWidth + 16
+                        radius: height / 2
+                        color: Theme.flatButton
+                        border.width: 1
+                        border.color: Theme.flatBorder
+
+                        Text {
+                            id: versionLabel
+                            anchors.centerIn: parent
+                            text: "v" + Qt.application.version
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamily
+                        }
                     }
 
                     Item { Layout.fillWidth: true }
@@ -441,6 +578,7 @@ ApplicationWindow {
                         iconName: "minus"
                         iconSize: 16
                         size: 34
+                        radius: 17
                         tooltip: qsTr("最小化")
                         onClicked: root.showMinimized()
                     }
@@ -449,6 +587,7 @@ ApplicationWindow {
                         iconName: "x"
                         iconSize: 16
                         size: 34
+                        radius: 17
                         danger: true
                         tooltip: qsTr("关闭")
                         onClicked: root.close()
@@ -456,128 +595,304 @@ ApplicationWindow {
                 }
             }
 
-            // ---- Page ----------------------------------------------------
-            VoiceLibraryPage {
+            // ---- Main area: scalable voice library + flat live console -----
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                Layout.topMargin: 2
+                Layout.bottomMargin: 22
+                spacing: 18
+
+                VoiceLibraryPage {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 0
+                }
+
+                Rectangle {
+                    id: controlPanel
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 368
+                    Layout.minimumWidth: 344
+                    Layout.maximumWidth: 384
+                    radius: Theme.radiusWindow
+                    color: Theme.panel
+                    border.width: realtimeController.running ? 1.5 : 1
+                    border.color: realtimeController.running ? Theme.accent : Theme.flatBorder
+
+                    Behavior on border.color {
+                        ColorAnimation { duration: Theme.durNormal; easing.type: Theme.easing }
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.topMargin: 14
+                        anchors.bottomMargin: 12
+                        spacing: 8
+
+                        // ---- Audio settings header / live state ----------
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                text: qsTr("音频设置")
+                                color: Theme.textPrimary
+                                font.pixelSize: 20
+                                font.weight: Font.DemiBold
+                                font.family: Theme.fontFamily
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            // Header pill only while realtime is starting/running;
+                            // no idle "待机" chip is needed.
+                            Rectangle {
+                                visible: realtimeController.running
+                                implicitHeight: 26
+                                implicitWidth: stateRow.implicitWidth + 20
+                                radius: height / 2
+                                color: realtimeController.running ? Theme.accentSoft : Theme.flatButton
+                                border.width: 1
+                                border.color: realtimeController.running ? "transparent" : Theme.flatBorder
+
+                                Row {
+                                    id: stateRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+
+                                    Rectangle {
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: realtimeController.running ? Theme.accent : Theme.textTertiary
+                                    }
+
+                                    Text {
+                                        text: realtimeController.ready
+                                              ? qsTr("正在变声") : qsTr("正在准备")
+                                        color: realtimeController.running ? Theme.accent : Theme.textSecondary
+                                        font.pixelSize: Theme.fontSmall
+                                        font.family: Theme.fontFamily
+                                    }
+                                }
+                            }
+                        }
+
+                        // Scrollable audio controls. The selected voice is already
+                        // shown by the blue selection in the library on the left,
+                        // so the right console starts directly with audio controls.
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            AppScrollView {
+                                id: audioScroll
+                                anchors.fill: parent
+                                contentWidth: availableWidth
+                                clip: true
+
+                                ColumnLayout {
+                                    width: Math.max(0, audioScroll.availableWidth - 12)
+                                    spacing: Theme.space3
+
+                                    AudioSettingsPanel {
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Item { Layout.preferredHeight: 2 }
+                                }
+                            }
+
+                            // Slim standalone scroll indicator. The app's
+                            // shared AppScrollBar only shows on hover (the
+                            // Settings sheet relies on that); this pane has
+                            // more controls below the fold, so show a quiet
+                            // persistent thumb without touching the shared
+                            // component. It is visual only; wheel/touchpad
+                            // scrolling is handled by the ScrollView.
+                            Rectangle {
+                                readonly property real maxY: Math.max(1, audioScroll.contentHeight - audioScroll.height)
+                                readonly property real thumbHeight: Math.max(
+                                    26, audioScroll.height * audioScroll.height
+                                        / Math.max(audioScroll.contentHeight, audioScroll.height, 1)
+                                )
+                                readonly property real track: Math.max(0, audioScroll.height - thumbHeight)
+                                readonly property real progress: {
+                                    const flick = audioScroll.contentItem
+                                    const cy = flick && flick.contentY !== undefined ? flick.contentY : 0
+                                    return Math.max(0, Math.min(1, cy / maxY))
+                                }
+
+                                visible: audioScroll.contentHeight > audioScroll.height + 2
+                                x: parent.width - 5
+                                y: Math.max(0, Math.min(track, progress * track))
+                                width: 4
+                                height: thumbHeight
+                                radius: 2
+                                color: Theme.textTertiary
+                                opacity: 0.55
+                                z: 20
+                            }
+                        }
+
+                        // ---- Compact persistent runtime status ----------
+                        // Pinned above the primary action so start-up errors,
+                        // progress, reconnects and live latency stay readable
+                        // without scrolling the audio controls away.
+                        Rectangle {
+                            id: runtimeStatus
+                            visible: root.runtimeStatusVisible
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? statusColumn.implicitHeight + 16 : 0
+                            radius: Theme.radiusControl
+                            color: Theme.inset
+                            border.width: 1
+                            border.color: root.runtimeStatusError
+                                          ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.45)
+                                          : (root.runtimeStatusWarning
+                                             ? Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.40)
+                                             : Theme.flatBorder)
+
+                            Behavior on border.color {
+                                ColorAnimation { duration: Theme.durFast }
+                            }
+
+                            ColumnLayout {
+                                id: statusColumn
+                                x: 10
+                                y: 8
+                                width: parent.width - 20
+                                spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 7
+
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignTop
+                                        Layout.topMargin: 4
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        color: root.runtimeStatusTone
+                                        Behavior on color {
+                                            ColorAnimation { duration: Theme.durFast }
+                                        }
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.runtimeStatusText
+                                        color: root.runtimeStatusTone
+                                        font.pixelSize: Theme.fontSmall
+                                        font.family: Theme.fontFamily
+                                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                        maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                        lineHeight: 1.1
+                                    }
+
+                                    Text {
+                                        visible: root.realtimeBusy
+                                        Layout.alignment: Qt.AlignTop
+                                        text: Math.round(Math.max(0, Math.min(100, root.shownProgress))) + "%"
+                                        color: Theme.accent
+                                        font.pixelSize: Theme.fontSmall
+                                        font.weight: Font.DemiBold
+                                        font.family: Theme.fontFamily
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: root.realtimeBusy
+                                    Layout.fillWidth: true
+                                    implicitHeight: 3
+                                    radius: 1.5
+                                    color: Theme.dark ? "#33FFFFFF" : "#1A000000"
+
+                                    Rectangle {
+                                        width: parent.width * Math.max(0, Math.min(1, root.shownProgress / 100))
+                                        height: parent.height
+                                        radius: parent.radius
+                                        color: Theme.accent
+                                        Behavior on width {
+                                            NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    visible: root.runtimeStatsVisible || root.realtimeReconnecting
+
+                                    StatusPill {
+                                        visible: root.runtimeStatsVisible
+                                        text: qsTr("延迟 %1 ms").arg(Math.round(realtimeController.latencyMs))
+                                        tone: root.runtimeLatencyHigh ? Theme.warning : Theme.accent
+                                    }
+
+                                    StatusPill {
+                                        visible: root.runtimeStatsVisible
+                                        text: root.runtimeStabilityText
+                                        tone: realtimeController.overrun ? Theme.danger : Theme.success
+                                    }
+
+                                    StatusPill {
+                                        visible: root.runtimeStatsVisible
+                                        text: root.monitorOn ? qsTr("监听中") : qsTr("未监听")
+                                        tone: root.monitorOn ? Theme.success : Theme.textTertiary
+                                    }
+
+                                    StatusPill {
+                                        visible: root.realtimeReconnecting
+                                        text: qsTr("重连中 %1/3").arg(realtimeController.reconnectAttempts)
+                                        tone: Theme.warning
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+                            }
+                        }
+
+                        // ---- Primary action (always pinned, never scrolled) --
+                        PowerToggle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 52
+                            Layout.alignment: Qt.AlignHCenter
+                            on: realtimeController.running
+                            busy: realtimeController.running && !realtimeController.ready
+                            icon: "mic"
+                            onToggled: root.toggleRealtime()
+                        }
+
+                        AppButton {
+                            Layout.fillWidth: true
+                            minHeight: 36
+                            radius: height / 2
+                            iconName: "sliders"
+                            text: qsTr("常规设置")
+                            onClicked: {
+                                AppState.settingsTab = "general"
+                                AppState.settingsOpen = true
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // ---- Floating control bar ---------------------------------------
-        ColumnLayout {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 18
-            spacing: 10
-            visible: true
-
-            // Status / metrics
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: Theme.space2
-
-                Text {
-                    text: realtimeController.previewing
-                          && realtimeController.previewName.length > 0
-                          ? realtimeController.previewName
-                          : root.selectedPackName
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSmall
-                    font.weight: Font.DemiBold
-                    font.family: Theme.fontFamily
-                }
-
-                Text {
-                    text: {
-                        if (realtimeController.running && !realtimeController.ready) {
-                            return realtimeController.startupProgress > 0
-                                   ? qsTr("正在加载模型… %1%").arg(
-                                       Math.round(root.shownProgress)
-                                   )
-                                   : realtimeController.status
-                        }
-                        return realtimeController.status.length > 0
-                               ? realtimeController.status
-                               : qsTr("选择音色后点击「开启变声」")
-                    }
-                    color: realtimeController.running
-                           ? Theme.success
-                           : Theme.textSecondary
-                    font.pixelSize: Theme.fontSmall
-                    font.family: Theme.fontFamily
-                }
-
-                StatusPill {
-                    visible: realtimeController.hasStats
-                             && realtimeController.running
-                    // Mouth-to-ear: device capture + our jitter buffer +
-                    // conversion + device playback. Counting only the middle
-                    // two terms made the readout look better than the delay
-                    // the listener actually heard.
-                    //
-                    // Slowly smoothed, because the jitter buffer level is an
-                    // instant reading: the converter hands audio over in
-                    // 120/240 ms bursts, so the raw depth swings from ~0 ms to
-                    // ~260 ms inside one cycle while the delay a person
-                    // perceives is the average of it. A fast animation would
-                    // just redraw that swing at 0.5 s intervals -- the "up to
-                    // 400 ms" jumps the status bar used to show.
-                    property real latencyShown: realtimeController.latencyMs
-                    Behavior on latencyShown {
-                        NumberAnimation {
-                            duration: 2500
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                    text: qsTr("延迟 %1ms").arg(Math.round(latencyShown))
-                }
-
-                StatusPill {
-                    visible: realtimeController.hasStats
-                    tone: realtimeController.overrun ? Theme.danger : Theme.success
-                    text: realtimeController.overrun ? qsTr("过载") : qsTr("正常")
-                }
-
-                StatusPill {
-                    visible: root.monitorOn
-                    tone: Theme.accent
-                    text: qsTr("监听已开启")
-                }
-            }
-
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: Theme.space3
-
-                PowerToggle {
-                    on: realtimeController.running
-                    busy: realtimeController.running && !realtimeController.ready
-                    icon: "mic"
-                    tooltipAbove: true
-                    onToggled: root.toggleRealtime()
-                }
-
-                GlassRoundButton {
-                    iconName: "headphones"
-                    active: root.monitorOn
-                    visible: root.outputIsVirtual
-                    tooltipAbove: true
-                    tooltip: root.monitorOn
-                             ? qsTr("关闭监听（当前：%1）").arg(root.monitorDeviceName())
-                             : qsTr("开启监听：开始变声后用系统默认输出听自己的变声")
-                    onClicked: root.toggleMonitor()
-                }
-
-                GlassRoundButton {
-                    iconName: "sliders"
-                    tooltipAbove: true
-                    tooltip: qsTr("更多设置")
-                    onClicked: AppState.settingsOpen = true
-                }
-            }
-        }
     }
 
+    // Settings is a root-level popup (not clipped inside windowFrame) and was
+    // unintentionally dropped in the earlier Main rewrite; restored here so
+    // both the console button/route card and any other opener work again.
     AppSettingsDialog { }
 
     // ---- Frameless resize handles ---------------------------------------

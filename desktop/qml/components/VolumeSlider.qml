@@ -14,6 +14,7 @@ Item {
     // Windows system volume) instead of a dB gain.
     property bool systemVolume: false
     property string unit: " dB"
+    property string accessibleName: ""
     signal gainMoved(real db)
 
     readonly property real percent: systemVolume
@@ -32,6 +33,7 @@ Item {
         from: root.percentage ? 0 : root.minDb
         to: root.percentage ? 100 : root.maxDb
         value: root.percentage ? root.percent : root.gainDb
+        accessibleName: root.accessibleName
         onMoved: root.gainMoved(
             root.percentage
                 ? (root.systemVolume

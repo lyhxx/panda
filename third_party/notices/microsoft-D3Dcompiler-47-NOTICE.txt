@@ -1,0 +1,18 @@
+Microsoft D3DCompiler 47 (D3Dcompiler_47.dll)
+=============================================
+
+File in the release: runtime\qt\bin\D3Dcompiler_47.dll
+File version: 6.3.9600.16384 (4,173,928 bytes)
+Copyright: Microsoft Corporation. All rights reserved.
+
+Source: deployed unmodified by windeployqt from the official Qt 6.8.3
+Windows package (it is a Microsoft DirectX component redistributed with Qt).
+
+This is a proprietary Microsoft redistributable component, not open-source
+software and not covered by Panda's Apache-2.0 license or by any of the
+open-source licenses listed in this directory. Its use and redistribution are
+governed by Microsoft's applicable license terms for redistributable code
+(see the Microsoft DirectX / Visual Studio licensing terms that accompany
+Qt and Microsoft's developer distributions). No Microsoft license text is
+reproduced here; this notice records the copyright owner, the file identity
+and where the component comes from.

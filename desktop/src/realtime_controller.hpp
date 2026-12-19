@@ -10,7 +10,8 @@
 #include <QTimer>
 #include <QVariantList>
 
-class QSoundEffect;
+class QAudioOutput;
+class QMediaPlayer;
 
 class RealtimeController final : public QObject {
     Q_OBJECT
@@ -62,12 +63,18 @@ class RealtimeController final : public QObject {
     Q_PROPERTY(QString denoiseLevel READ denoiseLevel WRITE setDenoiseLevel NOTIFY settingsChanged)
     Q_PROPERTY(int reconnectAttempts READ reconnectAttempts NOTIFY reconnectChanged)
     Q_PROPERTY(bool previewing READ previewing NOTIFY previewChanged)
+    // True only while audio is actually playing; pausing clears it.
+    Q_PROPERTY(bool previewPaused READ previewPaused NOTIFY previewChanged)
     Q_PROPERTY(QString previewName READ previewName NOTIFY previewNameChanged)
+    // Path of the reference item currently loaded (playing or paused). Empty
+    // once playback finished, failed, or was stopped.
+    Q_PROPERTY(QString previewPath READ previewPath NOTIFY previewChanged)
     Q_PROPERTY(bool micTesting READ micTesting NOTIFY micTestingChanged)
     Q_PROPERTY(bool micMonitoring READ micMonitoring NOTIFY micMonitoringChanged)
 
 public:
     explicit RealtimeController(QObject* parent = nullptr);
+    ~RealtimeController() override;
 
     [[nodiscard]] bool running() const;
     [[nodiscard]] bool ready() const;
@@ -122,7 +129,9 @@ public:
     void setDenoiseLevel(const QString& value);
     [[nodiscard]] int reconnectAttempts() const;
     [[nodiscard]] bool previewing() const;
+    [[nodiscard]] bool previewPaused() const;
     [[nodiscard]] QString previewName() const;
+    [[nodiscard]] QString previewPath() const;
     [[nodiscard]] bool micTesting() const;
     [[nodiscard]] bool micMonitoring() const;
 
@@ -149,16 +158,17 @@ public:
     // model, so switching pack asks the live worker to recompute it instead
     // of restarting the process (~1s instead of ~20s).
     Q_INVOKABLE void loadVoicePack(const QString& voicePack);
-    Q_INVOKABLE void previewVoicePack(
-        const QString& voicePack,
-        int outputDevice
-    );
-    // Play a pack reference WAV in-process so previewing is instant instead of
-    // paying Python startup (numpy/scipy imports) on every click. Pass the
-    // display name so the UI can show which pack is currently playing, and so
-    // clicking another pack swaps the audio instead of being ignored.
+    // Play a pack reference WAV in-process (QMediaPlayer + QAudioOutput). Pass
+    // the display name so the UI can show which pack is currently playing, and
+    // so clicking another pack swaps the audio instead of being ignored. This
+    // entry point always (re)starts the requested file from the beginning.
     Q_INVOKABLE void previewFile(const QString& path, const QString& displayName);
-    Q_INVOKABLE void testMicrophone(int inputDevice, int outputDevice);
+    // Same path playing -> pause; same path paused -> resume; anything else ->
+    // switch silently to the new file and play it from the start.
+    Q_INVOKABLE void togglePreview(const QString& path, const QString& displayName);
+    // Stop playback and clear previewPath/previewName/previewPaused. Safe to
+    // call when nothing is playing and when switching or deleting a pack.
+    Q_INVOKABLE void stopPreview();
     // Live microphone level for the settings meter, without a conversion
     // session. Safe to call repeatedly: an unchanged device is a no-op.
     Q_INVOKABLE void startMicMonitor(int inputDevice);
@@ -190,6 +200,8 @@ signals:
     void micMonitoringChanged();
 
 private:
+    friend class RealtimePreviewTest;
+
     void append_log(const QString& value);
     void consume_log_line(const QString& line, bool& log_changed);
     void append_event_line(QString line);
@@ -204,10 +216,14 @@ private:
     void set_device_error(const QString& value);
     void schedule_reconnect();
     void stop_impl(bool drain);
+    void ensure_preview_player();
+    void start_preview_item(const QString& path, const QString& displayName);
+    void finish_preview();
+    void fail_preview(const QString& message);
 
     QProcess process_;
-    QProcess preview_process_;
-    QSoundEffect* preview_effect_{nullptr};
+    QMediaPlayer* preview_player_{nullptr};
+    QAudioOutput* preview_audio_{nullptr};
     QProcess device_process_;
     QTimer restart_timer_;
     QTimer stability_timer_;
@@ -248,8 +264,13 @@ private:
     bool stop_requested_{false};
     int reconnect_attempts_{0};
     bool previewing_{false};
-    bool suppress_preview_finish_{false};
+    bool preview_paused_{false};
+    bool preview_ignore_stopped_{false};
     QString preview_name_;
+    QString preview_path_;
+    // Last fatal "error:" line printed by the worker. Shown in the status
+    // when the process exits instead of silently auto-reconnecting.
+    QString last_worker_error_;
     bool mic_testing_{false};
     bool mic_monitoring_{false};
     bool ready_{false};
@@ -258,4 +279,3 @@ private:
     QString level_buffer_;
     int level_input_device_{-1};
 };
-

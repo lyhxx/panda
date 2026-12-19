@@ -100,8 +100,6 @@ QString clamp_denoise_level(const QString& value) {
 
 QStringList build_realtime_arguments(const RealtimeOptions& options) {
     QStringList arguments{
-        QStringLiteral("-m"),
-        QStringLiteral("panda_infer.realtime_worker"),
         QStringLiteral("--meanvc2-root"),
         options.meanvc2_root,
         QStringLiteral("--voice-pack"),
@@ -183,43 +181,6 @@ QStringList build_realtime_arguments(const RealtimeOptions& options) {
     return arguments;
 }
 
-QStringList build_preview_arguments(
-    const QString& voice_pack,
-    int output_device
-) {
-    QStringList arguments{
-        QStringLiteral("-m"),
-        QStringLiteral("panda_cli"),
-        QStringLiteral("preview"),
-        QStringLiteral("--voice-pack"),
-        voice_pack,
-    };
-    if (output_device >= 0) {
-        arguments << QStringLiteral("--output-device")
-                  << QString::number(output_device);
-    }
-    return arguments;
-}
-
-QStringList build_mic_test_arguments(
-    int input_device,
-    int output_device
-) {
-    QStringList arguments{
-        QStringLiteral("-m"),
-        QStringLiteral("panda_cli"),
-        QStringLiteral("mic-test"),
-    };
-    if (input_device >= 0) {
-        arguments << QStringLiteral("--input-device")
-                  << QString::number(input_device);
-    }
-    if (output_device >= 0) {
-        arguments << QStringLiteral("--output-device")
-                  << QString::number(output_device);
-    }
-    return arguments;
-}
 
 bool is_metrics_line(const QString& line) {
     static const QString prefix = QString::fromLatin1(

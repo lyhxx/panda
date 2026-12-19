@@ -1,0 +1,45 @@
+DeepFilterNet3 low-latency ONNX models - provenance, modifications, license
+===========================================================================
+
+Upstream project: DeepFilterNet v0.5.6, Copyright (c) 2021 Hendrik Schröter
+and contributors. Repository: https://github.com/Rikorose/DeepFilterNet
+
+License: dual-licensed under Apache License 2.0 OR MIT License, at the
+recipient's option. The upstream license notice and the MIT text are
+reproduced in deepfilternet-LICENSE (MIT copyright: 2021 Hendrik Schröter;
+the upstream MIT file had an encoding artifact in the author name which is
+corrected to Schröter). The exact upstream Apache-2.0 text (LICENSE-APACHE
+from the DeepFilterNet v0.5.6 source archive) is reproduced in
+deepfilternet-LICENSE-APACHE.txt, and a standard Apache-2.0 text is also in
+meanvc2-Apache-2.0.txt.
+
+Official model archive used as input: DeepFilterNet3_ll_onnx.tar.gz
+  (36,359,660 bytes; SHA-256
+   5998e58e8ba0e09bb76986ef97b84afa065a571ef282d4a1222f341e3251cf3a).
+  It contains tmp/export/enc.onnx, erb_dec.onnx, df_dec.onnx and config.ini.
+
+Files distributed in the Panda 2.0.0 models archive (models\denoise\):
+  config.ini      2,097 bytes  - official low-latency configuration
+                                 (48 kHz, FFT 960, hop 480, 32 ERB bands,
+                                 96 df bins, order 5, lookahead 0).
+  enc_feat.onnx 584,353 bytes  - DERIVED/MODIFIED from the official encoder.
+  enc_post.onnx 6,377,609 bytes - DERIVED/MODIFIED (encoder GRU + LSNR head).
+  erb_dec.onnx 12,812,944 bytes - DERIVED/MODIFIED decoder.
+  df_dec.onnx  19,255,854 bytes - DERIVED/MODIFIED deep-filter decoder.
+
+CHANGES BY PANDA (Apache-2.0 section 4(b) modification statement):
+  The four ONNX graphs listed above are modified versions of the official
+  DeepFilterNet3 low-latency ONNX export prepared by Panda's development
+  script (.tools/ref/denoise_work/tools/build_models.py). The script promotes
+  the six baked GRU initial states to explicit state_in/state_out inputs and
+  outputs and splits the encoder into enc_feat (convolutional feature
+  extractor producing X/e0..e3/c0) and enc_post (GRU + LSNR head). The learned
+  weights and other operators are unchanged; the graph interfaces and file
+  names are changed. config.ini is the unmodified official configuration.
+  The derived graphs are numerically aligned with the official full-utterance
+  graphs (see docs/DEVELOPMENT.md; development-only oracle/tests are not
+  distributed).
+
+Panda's C++20 implementation in native/src/core/denoise.cpp follows the
+DeepFilterNet3 low-latency algorithm and configuration; it runs the derived
+ONNX graphs with ONNX Runtime. Panda's own code is Apache-2.0.

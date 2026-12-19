@@ -6,8 +6,9 @@ SpinBox {
     id: control
 
     editable: true
-    implicitHeight: 34
-    implicitWidth: 132
+    implicitHeight: 38
+    implicitWidth: 136
+    hoverEnabled: true
     font.pixelSize: Theme.fontBody
     font.family: Theme.fontFamily
     leftPadding: 12
@@ -87,9 +88,17 @@ SpinBox {
 
     background: Rectangle {
         radius: Theme.radiusControl
-        color: control.enabled ? Theme.control : Theme.controlDisabled
-        border.width: 1
-        border.color: control.activeFocus ? Theme.accent : Theme.controlBorder
+        color: control.enabled
+               ? (control.hovered ? Theme.flatButtonHover : Theme.flatButton)
+               : Theme.controlDisabled
+        border.width: control.activeFocus ? 1.5 : 1
+        border.color: control.activeFocus
+                      ? Theme.accent
+                      : (control.hovered && control.enabled
+                         ? Theme.flatBorderStrong : Theme.flatBorder)
+        Behavior on color {
+            ColorAnimation { duration: Theme.durFast }
+        }
         Behavior on border.color {
             ColorAnimation { duration: Theme.durFast }
         }

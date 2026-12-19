@@ -1,10 +1,13 @@
 #include "panda/modelstore/installer.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <system_error>
 
@@ -61,6 +64,158 @@ std::string normalize_archive_entry(std::string value) {
     return value;
 }
 
+Status cancelled_status() {
+    return Status::error(
+        ErrorCode::cancelled,
+        "voice pack installation was cancelled"
+    );
+}
+
+bool is_cancelled(const InstallOptions& options) {
+    return options.hooks.cancelled && options.hooks.cancelled();
+}
+
+std::string lower_ascii(std::string value) {
+    std::transform(
+        value.begin(),
+        value.end(),
+        value.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); }
+    );
+    return value;
+}
+
+std::string base_name(const std::string& entry) {
+    const auto slash = entry.rfind('/');
+    return slash == std::string::npos ? entry : entry.substr(slash + 1);
+}
+
+bool has_prefix(const std::string& value, const std::string& prefix) {
+    return value.size() >= prefix.size() &&
+           value.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool has_suffix(const std::string& value, const std::string& suffix) {
+    return value.size() >= suffix.size() &&
+           value.compare(value.size() - suffix.size(), suffix.size(), suffix) ==
+               0;
+}
+
+// Operating-system metadata that archive tools and file managers add around
+// the real payload. These never belong to a voice pack, so they are ignored
+// while deciding the archive layout and removed before the pack is checked.
+bool is_noise_entry(const std::string& entry) {
+    const auto slash = entry.find('/');
+    const auto first = lower_ascii(entry.substr(0, slash));
+    if (first == "__macosx" || first == ".spotlight-v100" ||
+        first == ".trashes" || first == ".fseventsd" ||
+        first == ".temporaryitems") {
+        return true;
+    }
+    if (entry.find('/') != std::string::npos) {
+        // __MACOSX nested under a payload folder (rare, but seen when two
+        // archives are merged by hand) is metadata wherever it appears.
+        const auto lowered = lower_ascii(entry);
+        if (lowered.find("/__macosx/") != std::string::npos ||
+            has_suffix(lowered, "/__macosx")) {
+            return true;
+        }
+    }
+    const auto base = lower_ascii(base_name(entry));
+    if (base == ".ds_store" || base == "thumbs.db" || base == "desktop.ini") {
+        return true;
+    }
+    // AppleDouble resource forks (".._name" / "._name") carry no pack data.
+    return has_prefix(base, "._");
+}
+
+struct ArchiveLayout {
+    enum class Kind {
+        flat,
+        single_folder,
+        unsupported,
+    };
+
+    Kind kind{Kind::unsupported};
+    // Present for single_folder only: the one top-level directory name.
+    std::string folder;
+    std::string detail;
+};
+
+// Decides how the archive payload is rooted. Accepted shapes:
+//   * manifest.json directly at the archive root (the format panda_pack
+//     writes), with OS metadata ignored; and
+//   * exactly one top-level folder that directly contains manifest.json (what
+//     a file manager produces when the user compresses the voice folder).
+// Anything else -- several top-level items, or manifest.json deeper than one
+// folder -- is refused instead of guessed at: an archive must never be
+// scanned recursively for something that looks like a pack root.
+ArchiveLayout analyze_layout(const std::vector<std::string>& entries) {
+    ArchiveLayout layout;
+    std::vector<std::string> meaningful;
+    meaningful.reserve(entries.size());
+    for (const auto& entry : entries) {
+        if (!is_noise_entry(entry)) {
+            meaningful.push_back(entry);
+        }
+    }
+    if (meaningful.empty()) {
+        layout.detail = "archive contains no voice pack files";
+        return layout;
+    }
+    for (const auto& entry : meaningful) {
+        if (entry == "manifest.json") {
+            layout.kind = ArchiveLayout::Kind::flat;
+            return layout;
+        }
+    }
+
+    std::set<std::string> top_level;
+    for (const auto& entry : meaningful) {
+        const auto slash = entry.find('/');
+        top_level.insert(
+            slash == std::string::npos ? entry : entry.substr(0, slash)
+        );
+    }
+    if (top_level.size() != 1) {
+        layout.detail =
+            "manifest.json is not at the archive root, and the archive has " +
+            std::to_string(top_level.size()) +
+            " top-level items instead of a single voice pack folder";
+        return layout;
+    }
+
+    const auto& folder = *top_level.begin();
+    const auto manifest_entry = folder + "/manifest.json";
+    for (const auto& entry : meaningful) {
+        if (entry == manifest_entry) {
+            layout.kind = ArchiveLayout::Kind::single_folder;
+            layout.folder = folder;
+            return layout;
+        }
+    }
+
+    bool deeper_manifest = false;
+    for (const auto& entry : meaningful) {
+        if (has_suffix(entry, "/manifest.json")) {
+            deeper_manifest = true;
+            break;
+        }
+    }
+    if (deeper_manifest) {
+        layout.detail =
+            "manifest.json is nested more than one folder deep; open the "
+            "voice folder and compress its contents, or compress the single "
+            "voice folder itself";
+    } else {
+        layout.detail =
+            "manifest.json is neither at the archive root nor inside the "
+            "single top-level folder '" +
+            folder + "'";
+    }
+    return layout;
+}
+
 #ifdef _WIN32
 
 std::wstring quote_argument(const std::wstring& value) {
@@ -78,7 +233,9 @@ std::wstring quote_argument(const std::wstring& value) {
 
 Status run_tar(
     const std::vector<std::wstring>& arguments,
-    const std::filesystem::path& output_path
+    const std::filesystem::path& output_path,
+    const std::function<bool()>& cancelled = {},
+    const std::function<void()>& on_tick = {}
 ) {
     wchar_t system_directory[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system_directory, MAX_PATH);
@@ -143,10 +300,45 @@ Status run_tar(
     }
 
     // Generous for a 2 GiB extraction on a cold disk, but bounded: a wedged
-    // archiver must never hang the GUI event loop forever.
-    constexpr DWORD kTarTimeoutMs = 10 * 60 * 1000;
-    if (WaitForSingleObject(process_info.hProcess, kTarTimeoutMs) !=
-        WAIT_OBJECT_0) {
+    // archiver must never hang the GUI event loop forever. Waiting in short
+    // slices lets a cooperative cancel terminate tar.exe promptly and lets
+    // the caller sample progress from the staging directory.
+    constexpr ULONGLONG kTarTimeoutMs = 10ULL * 60ULL * 1000ULL;
+    const auto started = GetTickCount64();
+    bool timed_out = false;
+    for (;;) {
+        const DWORD wait = WaitForSingleObject(process_info.hProcess, 100);
+        if (wait == WAIT_OBJECT_0) {
+            break;
+        }
+        if (wait != WAIT_TIMEOUT) {
+            TerminateProcess(process_info.hProcess, 1);
+            WaitForSingleObject(process_info.hProcess, 5000);
+            CloseHandle(process_info.hThread);
+            CloseHandle(process_info.hProcess);
+            CloseHandle(output);
+            return Status::error(
+                ErrorCode::io_error,
+                "failed while waiting for tar.exe"
+            );
+        }
+        if (cancelled && cancelled()) {
+            TerminateProcess(process_info.hProcess, 1);
+            WaitForSingleObject(process_info.hProcess, 5000);
+            CloseHandle(process_info.hThread);
+            CloseHandle(process_info.hProcess);
+            CloseHandle(output);
+            return cancelled_status();
+        }
+        if (GetTickCount64() - started >= kTarTimeoutMs) {
+            timed_out = true;
+            break;
+        }
+        if (on_tick) {
+            on_tick();
+        }
+    }
+    if (timed_out) {
         TerminateProcess(process_info.hProcess, 1);
         WaitForSingleObject(process_info.hProcess, 5000);
         CloseHandle(process_info.hThread);
@@ -173,7 +365,9 @@ Status run_tar(
 
 Status run_tar(
     const std::vector<std::wstring>&,
-    const std::filesystem::path&
+    const std::filesystem::path&,
+    const std::function<bool()>& = {},
+    const std::function<void()>& = {}
 ) {
     return Status::error(
         ErrorCode::install_failed,
@@ -242,6 +436,80 @@ Status validate_extracted_tree(
             ErrorCode::unsafe_path,
             "archive contains a symbolic link or reparse point"
         );
+    }
+    return Status::success();
+}
+
+// Best-effort byte count of what extraction has produced so far. Used only
+// for the progress estimate, so unreadable entries are skipped rather than
+// failing an otherwise healthy install.
+std::uintmax_t directory_size_bounded(const std::filesystem::path& root) {
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator it(root, error);
+    if (error) {
+        return 0;
+    }
+    const std::filesystem::recursive_directory_iterator finish;
+    std::uintmax_t total = 0;
+    while (it != finish) {
+        std::error_code item_error;
+        if (it->is_regular_file(item_error) && !item_error) {
+            const auto size = it->file_size(item_error);
+            if (!item_error) {
+                total += size;
+            }
+        }
+        it.increment(error);
+        if (error) {
+            break;
+        }
+    }
+    return total;
+}
+
+// Deletes OS metadata entries from the extracted staging tree. Only names
+// classified by is_noise_entry() are removed; symlinks were already refused
+// by validate_extracted_tree(), so remove_all never follows a link out.
+Status remove_noise_entries(const std::filesystem::path& root) {
+    std::error_code error;
+    std::vector<std::filesystem::path> targets;
+    std::filesystem::recursive_directory_iterator it(root, error);
+    if (error) {
+        return Status::error(
+            ErrorCode::io_error,
+            "failed to walk the extracted voice pack"
+        );
+    }
+    const std::filesystem::recursive_directory_iterator finish;
+    while (it != finish) {
+        const auto relative = it->path().lexically_relative(root).generic_u8string();
+        const std::string text(
+            reinterpret_cast<const char*>(relative.data()),
+            relative.size()
+        );
+        if (is_noise_entry(text)) {
+            targets.push_back(it->path());
+            std::error_code directory_error;
+            if (it->is_directory(directory_error) && !directory_error) {
+                it.disable_recursion_pending();
+            }
+        }
+        it.increment(error);
+        if (error) {
+            return Status::error(
+                ErrorCode::io_error,
+                "failed to walk the extracted voice pack"
+            );
+        }
+    }
+    for (const auto& target : targets) {
+        std::filesystem::remove_all(target, error);
+        if (error) {
+            return Status::error(
+                ErrorCode::io_error,
+                "failed to remove metadata from the extracted voice pack"
+            );
+        }
     }
     return Status::success();
 }
@@ -390,9 +658,13 @@ Status declared_zip_sizes(
 
 }  // namespace
 
-Status list_archive_entries(
+namespace {
+
+Status list_archive_entries_impl(
     const std::filesystem::path& archive,
-    std::vector<std::string>& entries
+    std::vector<std::string>& entries,
+    const std::function<bool()>& cancelled,
+    const std::function<void()>& on_tick
 ) {
     entries.clear();
     std::error_code error;
@@ -407,7 +679,9 @@ Status list_archive_entries(
 
     const auto status = run_tar(
         {L"-tf", archive.wstring()},
-        temp_name
+        temp_name,
+        cancelled,
+        on_tick
     );
     if (!status.ok()) {
         return status;
@@ -436,12 +710,45 @@ Status list_archive_entries(
     return Status::success();
 }
 
+}  // namespace
+
+Status list_archive_entries(
+    const std::filesystem::path& archive,
+    std::vector<std::string>& entries
+) {
+    return list_archive_entries_impl(archive, entries, {}, {});
+}
+
 Status install_voice_pack(
     const std::filesystem::path& archive,
     const std::filesystem::path& voices_root,
     const InstallOptions& options,
     InstallResult& result
 ) {
+    InstallProgress last_progress{InstallStage::preparing, -1};
+    const auto progress = [&](InstallStage stage, int percent) {
+        if (!options.hooks.progress) {
+            return;
+        }
+        percent = std::clamp(percent, 0, 100);
+        if (last_progress.stage == stage && last_progress.percent == percent) {
+            return;
+        }
+        last_progress = InstallProgress{stage, percent};
+        options.hooks.progress(last_progress);
+    };
+    const auto abort_if_cancelled = [&]() -> Status {
+        if (is_cancelled(options)) {
+            return cancelled_status();
+        }
+        return Status::success();
+    };
+
+    progress(InstallStage::preparing, 0);
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
+    }
+
     std::error_code error;
     if (!std::filesystem::is_regular_file(archive, error)) {
         return Status::error(ErrorCode::io_error, "voice pack archive does not exist");
@@ -450,13 +757,30 @@ Status install_voice_pack(
         return Status::error(ErrorCode::limit_exceeded, "voice pack archive is too large");
     }
 
+    progress(InstallStage::inspecting, 2);
     std::vector<std::string> entries;
-    auto status = list_archive_entries(archive, entries);
+    auto status = list_archive_entries_impl(
+        archive,
+        entries,
+        options.hooks.cancelled,
+        {}
+    );
     if (!status.ok()) {
         return status;
     }
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
+    }
     if (entries.size() > options.max_file_count) {
         return Status::error(ErrorCode::limit_exceeded, "voice pack contains too many entries");
+    }
+
+    const auto layout = analyze_layout(entries);
+    if (layout.kind == ArchiveLayout::Kind::unsupported) {
+        return Status::error(
+            ErrorCode::invalid_archive_layout,
+            "unrecognised voice pack archive layout: " + layout.detail
+        );
     }
 
     // Enforce the declared expansion limits before extracting anything: a
@@ -469,6 +793,7 @@ Status install_voice_pack(
         return status;
     }
     std::uintmax_t expanded_bytes = 0;
+    std::uintmax_t declared_total = 0;
     for (const auto declared : declared_sizes) {
         if (declared > options.max_file_bytes) {
             return Status::error(
@@ -483,6 +808,11 @@ Status install_voice_pack(
                 "voice pack expands beyond the size limit"
             );
         }
+        declared_total += declared;
+    }
+    progress(InstallStage::inspecting, 5);
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
     }
 
     std::filesystem::create_directories(voices_root, error);
@@ -501,28 +831,116 @@ Status install_voice_pack(
     const auto extract_log =
         staging_root.parent_path() / ("extract-" + random_suffix() + ".log");
     StagingGuard extract_log_guard(extract_log);
+    progress(InstallStage::extracting, 8);
+    const auto extraction_tick = [&] {
+        if (!options.hooks.progress || declared_total == 0) {
+            return;
+        }
+        // Extraction dominates the wall time of a large pack. The central
+        // directory already declared the uncompressed total, so the staging
+        // directory's current size gives a cheap, monotonic-ish estimate.
+        const auto extracted = directory_size_bounded(staging_root);
+        const auto bounded =
+            (std::min)(extracted, declared_total);
+        const auto fraction =
+            static_cast<double>(bounded) /
+            static_cast<double>(declared_total);
+        progress(
+            InstallStage::extracting,
+            8 + static_cast<int>(fraction * 57.0)
+        );
+    };
     status = run_tar(
         {L"-xf", archive.wstring(), L"-C", staging_root.wstring()},
-        extract_log
+        extract_log,
+        options.hooks.cancelled,
+        extraction_tick
     );
     if (!status.ok()) {
         return status;
+    }
+    progress(InstallStage::extracting, 65);
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
     }
 
     status = validate_extracted_tree(staging_root);
     if (!status.ok()) {
         return status;
     }
+    status = remove_noise_entries(staging_root);
+    if (!status.ok()) {
+        return status;
+    }
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
+    }
+
+    progress(InstallStage::validating, 70);
+    std::filesystem::path pack_root = staging_root;
+    if (layout.kind == ArchiveLayout::Kind::single_folder) {
+        // A file manager compresses a folder as "FolderName/..."; the pack
+        // root is that single folder, never the staging root above it.
+        // Locate the directory on disk instead of rebuilding its name from
+        // the tar listing: the listing may use a different text encoding for
+        // non-ASCII folder names, while the extracted tree is authoritative.
+        std::error_code layout_error;
+        std::size_t top_level_count = 0;
+        bool found_folder = false;
+        std::filesystem::directory_iterator it(staging_root, layout_error);
+        const std::filesystem::directory_iterator finish;
+        while (!layout_error && it != finish) {
+            ++top_level_count;
+            std::error_code item_error;
+            if (it->is_directory(item_error) && !item_error) {
+                pack_root = it->path();
+                found_folder = true;
+            }
+            it.increment(layout_error);
+        }
+        if (layout_error || top_level_count != 1 || !found_folder ||
+            !std::filesystem::is_directory(pack_root, layout_error) ||
+            layout_error) {
+            return Status::error(
+                ErrorCode::invalid_archive_layout,
+                "the archive's single top-level folder could not be "
+                "identified after extraction; expected " +
+                    layout.folder + "/manifest.json"
+            );
+        }
+    }
+    {
+        std::error_code manifest_error;
+        const auto manifest_path = pack_root / "manifest.json";
+        if (!std::filesystem::is_regular_file(manifest_path, manifest_error) ||
+            manifest_error) {
+            return Status::error(
+                ErrorCode::invalid_archive_layout,
+                layout.kind == ArchiveLayout::Kind::single_folder
+                    ? ("manifest.json is missing directly inside the "
+                       "top-level folder '" +
+                       layout.folder + "'")
+                    : "manifest.json is missing from the archive root"
+            );
+        }
+    }
 
     Manifest manifest;
-    status = parse_manifest(staging_root / "manifest.json", manifest);
+    status = parse_manifest(pack_root / "manifest.json", manifest);
     if (!status.ok()) {
         return status;
     }
-    status = validate_pack_root(staging_root, manifest);
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
+    }
+    status = validate_pack_root(pack_root, manifest);
     if (!status.ok()) {
         return status;
     }
+    if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+        return cancel_status;
+    }
+    progress(InstallStage::committing, 92);
 
     const auto final_path = voices_root / utf8_path(manifest.id);
     std::filesystem::path backup_path;
@@ -559,6 +977,13 @@ Status install_voice_pack(
             );
         }
 
+        // Last point at which a cancel can still leave the installed copy
+        // untouched. Once the backup rename below runs, the install is
+        // committed to finishing (a late cancel then ends in success).
+        if (auto cancel_status = abort_if_cancelled(); !cancel_status.ok()) {
+            return cancel_status;
+        }
+
         backup_path =
             voices_root / ".backup" /
             (manifest.id + "-" + random_suffix());
@@ -572,20 +997,27 @@ Status install_voice_pack(
         }
     }
 
-    status = move_directory(staging_root, final_path);
+    status = move_directory(pack_root, final_path);
     if (!status.ok()) {
         if (!backup_path.empty()) {
             std::error_code ignored;
+            std::filesystem::remove_all(final_path, ignored);
             std::filesystem::rename(backup_path, final_path, ignored);
         }
         return status;
     }
 
-    staging_guard.release();
+    if (layout.kind == ArchiveLayout::Kind::flat) {
+        // In the flat layout pack_root IS staging_root, which now lives at
+        // final_path and must not be cleaned up. A nested install moved only
+        // the inner folder; the outer staging directory is still removed.
+        staging_guard.release();
+    }
     if (!backup_path.empty()) {
         std::filesystem::remove_all(backup_path, error);
     }
 
+    progress(InstallStage::done, 100);
     result.manifest = std::move(manifest);
     result.installed_path = final_path;
     return Status::success();
@@ -750,4 +1182,3 @@ Status remove_voice_pack(
 }
 
 }  // namespace panda::modelstore
-

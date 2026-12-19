@@ -1,0 +1,99 @@
+Qt 6.8.3 - Third-Party Attribution Index (from official Qt SBOMs)
+====================================================================
+
+This file is an attribution index generated from the official SPDX SBOM files
+shipped with Qt 6.8.3 msvc2022_64 (qtbase, qtdeclarative, qtmultimedia, qtsvg,
+qtshadertools), retrieved 2026-12-19. It lists the third-party components that
+Qt itself attributes in those modules, with versions and SPDX license
+expressions. It is not a license text. The corresponding official license
+texts published by Qt 6.8.3 are included in this directory as the files named
+qt-6.8.3-LICENSE-*.txt; the Qt LGPL/GPL texts are qt-LGPL-3.0.txt and
+qt-GPL-3.0-only.txt. Some entries belong to Qt source-tree parts not shipped
+in the Panda runtime; they are retained here because Qt publishes them as
+attribution for the module. See https://doc.qt.io/qt-6.8/attributions.html
+for Qt documentation attributions (e.g. Mesa llvmpipe in mesa-llvmpipe-NOTICE.txt).
+
+[qtbase-6.8.3.spdx.json]  third-party attribution entries: 63
+  Platform_Attribution_extra-cmake-modules | version: 5.84.0 | license: BSD-3-Clause
+  Platform_Attribution_kwin | version: 5.13.4 | license: BSD-3-Clause
+  Bootstrap_Attribution_pcre2 | version: 10.45 | license: LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception
+  Bootstrap_Attribution_pcre2-sljit | version: 10.45 | license: BSD-2-Clause
+  BundledPcre2_Attribution_pcre2-sljit | version: 10.45 | license: BSD-2-Clause
+  BundledPcre2 | version: 10.45 | license: LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception
+  BundledZLIB | version: 1.3.1 | license: Zlib
+  ZlibPrivate | version: 1.3.1 | license: Zlib
+  Core_Attribution_unicode-character-database | version: 34 | license: Unicode-3.0
+  Core_Attribution_unicode-cldr | version: v46.1 | license: Unicode-3.0
+  Core_Attribution_siphash | version: unknown | license: CC0-1.0
+  Core_Attribution_blake2 | version: ed1974ea83433eba7b2d95c5dcd9ac33cb847913 | license: CC0-1.0 OR Apache-2.0
+  Core_Attribution_md4 | version: unknown | license: CC0-1.0
+  Core_Attribution_md5 | version: unknown | license: CC0-1.0
+  Core_Attribution_sha1 | version: unknown | license: LicenseRef-SHA1-Public-Domain
+  Core_Attribution_sha3_endian | version: 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228 | license: BSD-2-Clause
+  Core_Attribution_sha3_keccak | version: 3.2 | license: CC0-1.0
+  Core_Attribution_rfc6234 | version: unknown | license: BSD-3-Clause
+  Core_Attribution_tinycbor | version: 0.6.1 | license: MIT
+  Core_Attribution_doubleconversion | version: 3.3.0 | license: BSD-3-Clause
+  Core_Attribution_easing | version: unknown | license: BSD-3-Clause
+  Core_Attribution_tika-mimetypes | version: 5101bc7fb090ed7deffe56837d7633c9485a1e5d | license: Apache-2.0
+  BundledLibpng | version: 1.6.47 | license: Libpng AND libpng-2.0
+  PngPrivate | version: 1.6.47 | license: Libpng AND libpng-2.0
+  BundledLibjpeg16bits | version: 3.1.0 | license: IJG AND BSD-3-Clause
+  BundledLibjpeg12bits | version: 3.1.0 | license: IJG AND BSD-3-Clause
+  BundledLibjpeg | version: 3.1.0 | license: IJG AND BSD-3-Clause
+  JpegPrivate | version: 3.1.0 | license: IJG AND BSD-3-Clause
+  BundledFreetype_Attribution_freetype-zlib | version: 2.13.3 | license: Zlib
+  BundledFreetype_Attribution_freetype-bdf | version: 2.13.3 | license: MIT
+  BundledFreetype_Attribution_freetype-pcf | version: 2.13.3 | license: MIT AND MIT-open-group
+  BundledFreetype | version: 2.13.3 | license: FTL OR GPL-2.0-only
+  FreetypePrivate_Attribution_freetype-zlib | version: 2.13.3 | license: Zlib
+  FreetypePrivate_Attribution_freetype-bdf | version: 2.13.3 | license: MIT
+  FreetypePrivate_Attribution_freetype-pcf | version: 2.13.3 | license: MIT AND MIT-open-group
+  FreetypePrivate | version: 2.13.3 | license: FTL OR GPL-2.0-only
+  BundledHarfbuzz | version: 10.4.0 | license: MIT
+  HarfbuzzPrivate | version: 10.4.0 | license: MIT
+  Network_Attribution_zlib | version: 1.3.1 | license: Zlib
+  Network_Attribution_psl-data | version: 47264b57765919188b9f4144de8d95cf77e1b6dc, fetched on 2025-01-22 | license: MPL-2.0
+  Network_Attribution_libpsl | version: 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f | license: BSD-3-Clause
+  DBus_Attribution_libdbus-1-headers | version: dbus-1.13.12 | license: AFL-2.1 OR GPL-2.0-or-later
+  Gui_Attribution_rhi-miniengine-d3d12-mipmap | version: 0aa79bad78992da0b6a8279ddb9002c1753cb849 | license: MIT
+  Gui_Attribution_opengl-headers | version: Revision 27684 | license: MIT
+  Gui_Attribution_opengl-es2-headers | version: Revision 27673 | license: MIT
+  Gui_Attribution_grayraster | version: unknown | license: FTL OR GPL-2.0-only
+  Gui_Attribution_smooth-scaling-algorithm | version: unknown | license: BSD-2-Clause AND Imlib2
+  Gui_Attribution_xserverhelper | version: unknown | license: X11 AND HPND
+  Gui_Attribution_aglfn | version: 1.7 | license: BSD-3-Clause
+  Gui_Attribution_vulkanmemoryallocator | version: 3.0.1 | license: MIT
+  Gui_Attribution_webgradients | version: unknown | license: MIT
+  Gui_Attribution_icc-srgb-color-profile | version: unknown | license: LicenseRef-ICC-License
+  Gui_Attribution_d3d12memoryallocator | version: f128d39b7a95b4235bd228d231646278dc6c24b2 | license: MIT
+  Gui_Attribution_md4c | version: 0.5.2 | license: MIT
+  Gui_Attribution_zlib | version: 1.3.1 | license: Zlib
+  Gui_Attribution_vulkan-xml-spec | version: 1.3.223 | license: Apache-2.0 OR MIT
+  TestInternalsPrivate_Attribution_cmake-runcmake-test-modules | version: 3.31.5 | license: BSD-3-Clause
+  Test_Attribution_catch2 | version: 2.13.10 | license: BSL-1.0
+  Test_Attribution_cycle | version: 3.3.10 | license: MIT
+  Test_Attribution_linuxperf | version: 6.13 | license: GPL-2.0-only WITH Linux-syscall-note
+  Test_Attribution_valgrind | version: 3.24.0 | license: BSD-4-Clause
+  QSQLiteDriverPlugin_Attribution_sqlite | version: 3.49.1 | license: blessing
+  QWindowsIntegrationPlugin_Attribution_wintab | version: unknown | license: LicenseRef-Lcs-Telegraphics
+
+[qtdeclarative-6.8.3.spdx.json]  third-party attribution entries: 3
+  Qml_Attribution_masm | version: unknown | license: BSD-2-Clause
+  QuickControls2Material_Attribution_shadow_angular_material | version: unknown | license: MIT
+  qtquickcontrols2materialstyleplugin_Attribution_shadow_angular_material | version: unknown | license: MIT
+
+[qtmultimedia-6.8.3.spdx.json]  third-party attribution entries: 3
+  BundledResonanceAudio_Attribution_pffft | version: 02fe7715a5bf8bfd914681c53429600f94e0f536 | license: BSD-3-Clause
+  BundledResonanceAudio_Attribution_eigen | version: 3.4.0 | license: MPL-2.0 AND BSD-3-Clause
+  BundledResonanceAudio | version: e225aedb5ec7 | license: Apache-2.0
+
+[qtsvg-6.8.3.spdx.json]  third-party attribution entries: 1
+  Svg_Attribution_xsvg | version: unknown | license: HPND-sell-variant
+
+[qtshadertools-6.8.3.spdx.json]  third-party attribution entries: 4
+  BundledGlslang_Spirv | version: 14.2.0 | license: BSD-3-Clause AND LicenseRef-MIT-Khronos-old AND Apache-2.0 AND GPL-3.0-or-later WITH Bison-exception-2.2 AND AML-glslang
+  BundledGlslang_Osdependent | version: 14.2.0 | license: BSD-3-Clause AND LicenseRef-MIT-Khronos-old AND Apache-2.0 AND GPL-3.0-or-later WITH Bison-exception-2.2 AND AML-glslang
+  BundledGlslang_Glslang | version: 14.2.0 | license: BSD-3-Clause AND LicenseRef-MIT-Khronos-old AND Apache-2.0 AND GPL-3.0-or-later WITH Bison-exception-2.2 AND AML-glslang
+  BundledSpirv_Cross | version: 2d990d355a296ae1e368585810f884ebadcc4773 | license: Apache-2.0 AND LicenseRef-MIT-Khronos-old
+

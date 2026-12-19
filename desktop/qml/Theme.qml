@@ -40,11 +40,15 @@ QtObject {
     readonly property color controlDisabled: dark ? "#232328" : "#EFEFF3"
 
     // ---- Text ------------------------------------------------------------
-    readonly property color textPrimary: dark ? "#F5F5F7" : "#1C1C1E"
-    readonly property color textSecondary: dark ? "#A0A0A8" : "#6C6C72"
-    readonly property color textTertiary: dark ? "#6C6C74" : "#909098"
-    readonly property color textDisabled: dark ? "#55555C" : "#B0B0B6"
-    readonly property color mutedText: dark ? "#8E8E96" : "#8A8A90"
+    // Dark-mode text is deliberately brighter: the flat dark panels are
+    // translucent over a colourful backdrop, so the old greys (#A0A0A8 /
+    // #6C6C74 / #55555C) dropped to ~2-3:1 contrast. Hierarchy stays intact
+    // (primary > secondary > tertiary > disabled) and light mode is untouched.
+    readonly property color textPrimary: dark ? "#F7F7FA" : "#1C1C1E"
+    readonly property color textSecondary: dark ? "#D2D4DC" : "#6C6C72"
+    readonly property color textTertiary: dark ? "#B0B3C0" : "#909098"
+    readonly property color textDisabled: dark ? "#8A8D9B" : "#B0B0B6"
+    readonly property color mutedText: dark ? "#C4C6D0" : "#8A8A90"
 
     // ---- Overlays --------------------------------------------------------
     readonly property color hoverOverlay: dark ? "#1FFFFFFF" : "#0F000000"
@@ -56,14 +60,17 @@ QtObject {
     readonly property color tooltip: dark ? "#2C2C33" : "#2C2C33"
 
     // ---- Liquid glass ----------------------------------------------------
-    // A soft gradient backdrop with coloured light blobs gives the frosted
-    // panels something to show through. Values carry their own alpha.
+    // Approved moving backdrop: blue / pink / green light blobs on the original
+    // cool pastel base. These tokens are frozen for the flat UI pass; only
+    // the foreground surface tokens below are used by the new cards/controls.
     readonly property color backgroundTop: dark ? "#0C0E18" : "#EAF0FA"
     readonly property color backgroundMid: dark ? "#111327" : "#F2F0FB"
     readonly property color backgroundBottom: dark ? "#090A12" : "#E9EEF8"
     readonly property color blobAccent: dark ? "#7A0A84FF" : "#3D0A84FF"
-    readonly property color blobPurple: dark ? "#66BF5AF2" : "#33BF5AF2"
-    readonly property color blobTeal: dark ? "#4D00C7BE" : "#2B30D158"
+    // Formerly purple; now a soft rose-pink in both light and dark mode.
+    // The token name is kept so sheets and the window share the same light.
+    readonly property color blobPurple: dark ? "#66F47CB4" : "#42F47CB4"
+    readonly property color blobTeal: dark ? "#4D30D158" : "#2B30D158"
     readonly property color glass: dark ? "#14FFFFFF" : "#96FFFFFF"
     readonly property color glassStrong: dark ? "#22FFFFFF" : "#C2FFFFFF"
     readonly property color glassBorder: dark ? "#1FFFFFFF" : "#2E000000"
@@ -83,11 +90,32 @@ QtObject {
     readonly property color sheetBottom: dark ? "#0A0C15" : "#DFF1F1"
     readonly property color sheetSheen: dark ? "#26FFFFFF" : "#33FFFFFF"
 
+    // ---- Flat UI surfaces (blue / pink / green backdrop stays unchanged) ---
+    // The approved moving backdrop keeps its own tokens above. The foreground
+    // is a calm flat layer of soft white cards, pale inset wells, thin borders
+    // and the existing blue accent. No glass gradients, no shadows, no extra
+    // hue: only alpha is used so the backdrop glows faintly around/through the
+    // cards while text stays crisp.
+    readonly property color panel: dark ? "#D91A1D26" : "#B8FFFFFF"
+    readonly property color panelStrong: dark ? "#F21B1E27" : "#E6FFFFFF"
+    readonly property color sheetFlat: dark ? "#F21A1D27" : "#EDF6FAFF"
+    readonly property color inset: dark ? "#D920242E" : "#C7FFFFFF"
+    readonly property color tile: dark ? "#B81D212A" : "#99FFFFFF"
+    readonly property color tileHover: dark ? "#D9262B36" : "#CCFFFFFF"
+    readonly property color tileSelected: dark ? "#B8232E42" : "#CCE3F0FF"
+    readonly property color flatButton: dark ? "#D0262A34" : "#E6FFFFFF"
+    readonly property color flatButtonHover: dark ? "#E6303540" : "#F5FFFFFF"
+    readonly property color flatButtonPressed: dark ? "#F0383D49" : "#EBF0F8FF"
+    readonly property color flatBorder: dark ? "#33FFFFFF" : "#1A0A2540"
+    readonly property color flatBorderStrong: dark ? "#55FFFFFF" : "#330A2540"
+    readonly property color accentSoft: dark ? "#260A84FF" : "#1A007AFF"
+    readonly property color accentTint: dark ? "#330A84FF" : "#1F007AFF"
+
     // ---- Radii -----------------------------------------------------------
-    readonly property int radiusWindow: 12
-    readonly property int radiusCard: 14
-    readonly property int radiusControl: 9
-    readonly property int radiusSmall: 7
+    readonly property int radiusWindow: 30
+    readonly property int radiusCard: 24
+    readonly property int radiusControl: 14
+    readonly property int radiusSmall: 10
     readonly property int radiusPill: 999
 
     // ---- Spacing ---------------------------------------------------------

@@ -5,14 +5,16 @@
 #include "windows_volume.hpp"
 
 #include <QDesktopServices>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QAudioOutput>
+#include <QMediaPlayer>
 #include <QProcessEnvironment>
-#include <QSoundEffect>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -29,11 +31,23 @@ QString device_name_for(const QVariantList& devices, int id) {
     return {};
 }
 
-// The dev launcher prepends Qt's bin to PATH so the app can find Qt DLLs. That
-// also makes scipy/torch load a conflicting DLL and hang (verified with a
-// stack dump: the worker blocked importing scipy.linalg.blas). Give the Python
-// children a PATH without the Qt bin entry.
-QProcessEnvironment python_process_environment() {
+QString host_program() {
+    const auto configured = qEnvironmentVariable("PANDA_HOST").trimmed();
+    if (!configured.isEmpty()) {
+        return configured;
+    }
+#ifdef Q_OS_WIN
+    return QCoreApplication::applicationDirPath()
+        + QStringLiteral("/panda_host.exe");
+#else
+    return QStringLiteral("panda_host");
+#endif
+}
+
+// The native host is normally linked against LibTorch DLLs next to the exe.
+// Strip Qt's bin from PATH so no DLL from the UI toolkit shadows a runtime
+// dependency if the host is launched from a developer shell.
+QProcessEnvironment host_process_environment() {
     auto environment = QProcessEnvironment::systemEnvironment();
     const auto path = environment.value(QStringLiteral("PATH"));
     QStringList kept;
@@ -50,11 +64,6 @@ QProcessEnvironment python_process_environment() {
         kept.append(entry);
     }
     environment.insert(QStringLiteral("PATH"), kept.join(QLatin1Char(';')));
-    // These children talk to the app over pipes that are decoded as UTF-8.
-    // Without this Python picks the console code page (GBK on a Chinese
-    // Windows) for stdout/stderr, and every Chinese error message arrives
-    // as mojibake in the status line and the device-error banner.
-    environment.insert(QStringLiteral("PYTHONIOENCODING"), QStringLiteral("utf-8"));
     return environment;
 }
 
@@ -62,16 +71,14 @@ QProcessEnvironment python_process_environment() {
 
 RealtimeController::RealtimeController(QObject* parent)
     : QObject(parent) {
-    const auto python_environment = python_process_environment();
+    const auto host_environment = host_process_environment();
+    const auto host = host_program();
     process_.setProcessChannelMode(QProcess::MergedChannels);
-    process_.setProgram(qEnvironmentVariable("PANDA_PYTHON", "python"));
-    process_.setProcessEnvironment(python_environment);
-    preview_process_.setProcessChannelMode(QProcess::MergedChannels);
-    preview_process_.setProgram(qEnvironmentVariable("PANDA_PYTHON", "python"));
-    preview_process_.setProcessEnvironment(python_environment);
+    process_.setProgram(host);
+    process_.setProcessEnvironment(host_environment);
     device_process_.setProcessChannelMode(QProcess::SeparateChannels);
-    device_process_.setProgram(qEnvironmentVariable("PANDA_PYTHON", "python"));
-    device_process_.setProcessEnvironment(python_environment);
+    device_process_.setProgram(host);
+    device_process_.setProcessEnvironment(host_environment);
     restart_timer_.setSingleShot(true);
     stability_timer_.setSingleShot(true);
     stability_timer_.setInterval(10000);
@@ -163,6 +170,15 @@ RealtimeController::RealtimeController(QObject* parent)
                         : QStringLiteral("实时变声已停止")
                 );
             }
+            else if (!last_worker_error_.isEmpty()) {
+                // The worker reported why it had to stop (for example the
+                // audio device could not be reopened after a live switch).
+                // Retrying the same configuration would only loop, so show
+                // the reason instead; running()/ready() are already false.
+                set_status(
+                    QStringLiteral("实时变声已停止：%1").arg(last_worker_error_)
+                );
+            }
             else if (panda::desktop::should_restart_realtime(
                          stop_requested_,
                          code,
@@ -227,51 +243,6 @@ RealtimeController::RealtimeController(QObject* parent)
         }
     );
     connect(
-        &preview_process_,
-        qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-        this,
-        [this](int code, QProcess::ExitStatus status) {
-            const bool was_mic_test = mic_testing_;
-            previewing_ = false;
-            mic_testing_ = false;
-            emit previewChanged();
-            emit micTestingChanged();
-            const bool ok =
-                status == QProcess::NormalExit && code == 0;
-            if (was_mic_test) {
-                set_status(
-                    ok
-                        ? QStringLiteral("麦克风测试完成")
-                        : QStringLiteral("麦克风测试失败，退出码 %1").arg(code)
-                );
-            }
-            else {
-                set_status(
-                    ok
-                        ? QStringLiteral("试听完成")
-                        : QStringLiteral("试听失败，退出码 %1").arg(code)
-                );
-            }
-        }
-    );
-    connect(
-        &preview_process_,
-        &QProcess::errorOccurred,
-        this,
-        [this](QProcess::ProcessError) {
-            previewing_ = false;
-            mic_testing_ = false;
-            emit previewChanged();
-            emit micTestingChanged();
-            set_status(
-                QStringLiteral("试听启动失败：%1").arg(
-                    preview_process_.errorString()
-                )
-            );
-        }
-    );
-
-    connect(
         &device_process_,
         qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
         this,
@@ -303,9 +274,9 @@ RealtimeController::RealtimeController(QObject* parent)
         }
     );
 
-    level_process_.setProgram(qEnvironmentVariable("PANDA_PYTHON", "python"));
+    level_process_.setProgram(host);
     level_process_.setProcessChannelMode(QProcess::SeparateChannels);
-    level_process_.setProcessEnvironment(python_environment);
+    level_process_.setProcessEnvironment(host_environment);
     connect(
         &level_process_,
         &QProcess::readyReadStandardOutput,
@@ -335,6 +306,15 @@ RealtimeController::RealtimeController(QObject* parent)
             }
         }
     );
+}
+
+RealtimeController::~RealtimeController() {
+    // Never leave the preview player running when the window goes away.
+    if (preview_player_ != nullptr) {
+        preview_ignore_stopped_ = true;
+        preview_player_->stop();
+        preview_player_->setSource(QUrl());
+    }
 }
 
 bool RealtimeController::running() const {
@@ -521,6 +501,11 @@ void RealtimeController::setMonitorDevice(int value) {
     last_options_.monitor_device = value;
     last_options_.monitor_device_name =
         device_name_for(output_devices_, value);
+    // The reconnect arguments were captured when the session started. Without
+    // this a crash-reconnect would reopen with the old monitor setting (the
+    // live push only reaches the running worker).
+    last_realtime_arguments_ =
+        panda::desktop::build_realtime_arguments(last_options_);
     emit settingsChanged();
     push_live_controls();
 }
@@ -629,8 +614,16 @@ bool RealtimeController::previewing() const {
     return previewing_;
 }
 
+bool RealtimeController::previewPaused() const {
+    return preview_paused_;
+}
+
 QString RealtimeController::previewName() const {
     return preview_name_;
+}
+
+QString RealtimeController::previewPath() const {
+    return preview_path_;
 }
 
 bool RealtimeController::micTesting() const {
@@ -649,10 +642,7 @@ void RealtimeController::refreshDevices() {
     set_device_error(QString());
     device_process_.setArguments(
         QStringList{
-            QStringLiteral("-m"),
-            QStringLiteral("panda_cli"),
-            QStringLiteral("devices"),
-            QStringLiteral("--json"),
+            QStringLiteral("--devices-json"),
         }
     );
     device_process_.start();
@@ -732,6 +722,7 @@ void RealtimeController::startRealtime(
     options.denoise_level = denoise_level_;
 
     set_status(QStringLiteral("正在启动实时变声"));
+    last_worker_error_.clear();
     last_options_ = options;
     last_realtime_arguments_ =
         panda::desktop::build_realtime_arguments(options);
@@ -747,65 +738,216 @@ void RealtimeController::startRealtime(
     process_.start();
 }
 
+void RealtimeController::ensure_preview_player() {
+    if (preview_player_ != nullptr) {
+        return;
+    }
+    // QSoundEffect (Qt 6.8) has no pause/resume, so the reference preview uses
+    // QMediaPlayer + QAudioOutput: play/pause/stop and end-of-media/error
+    // reporting are all native there. The player is created lazily so a
+    // controller that never previews does not touch the multimedia backend.
+    preview_audio_ = new QAudioOutput(this);
+    preview_audio_->setVolume(1.0f);
+    preview_player_ = new QMediaPlayer(this);
+    preview_player_->setAudioOutput(preview_audio_);
+    connect(
+        preview_player_,
+        &QMediaPlayer::playbackStateChanged,
+        this,
+        [this](QMediaPlayer::PlaybackState state) {
+            if (state == QMediaPlayer::PlayingState) {
+                const bool changed = !previewing_ || preview_paused_;
+                previewing_ = true;
+                preview_paused_ = false;
+                if (changed) {
+                    emit previewChanged();
+                }
+                set_status(QStringLiteral("正在试听音色"));
+            }
+            else if (state == QMediaPlayer::PausedState) {
+                const bool changed = previewing_ || !preview_paused_;
+                previewing_ = false;
+                preview_paused_ = true;
+                if (changed) {
+                    emit previewChanged();
+                }
+                // Pausing is not the end of the reference: never report
+                // "试听完成" here.
+                set_status(QStringLiteral("已暂停试听"));
+            }
+            else if (!preview_ignore_stopped_ && !preview_path_.isEmpty()) {
+                // Stopped by the backend itself (for example the endpoint went
+                // away) counts as the end of this preview.
+                finish_preview();
+            }
+        }
+    );
+    connect(
+        preview_player_,
+        &QMediaPlayer::mediaStatusChanged,
+        this,
+        [this](QMediaPlayer::MediaStatus status) {
+            if (status == QMediaPlayer::EndOfMedia) {
+                finish_preview();
+            }
+            else if (status == QMediaPlayer::InvalidMedia) {
+                fail_preview(
+                    QStringLiteral("试听失败：无法播放参考音频（文件损坏或格式不支持）")
+                );
+            }
+        }
+    );
+    connect(
+        preview_player_,
+        &QMediaPlayer::errorOccurred,
+        this,
+        [this](QMediaPlayer::Error error, const QString& errorString) {
+            if (error == QMediaPlayer::NoError) {
+                return;
+            }
+            fail_preview(
+                QStringLiteral("试听失败：%1").arg(
+                    errorString.isEmpty()
+                        ? QStringLiteral("无法播放参考音频")
+                        : errorString
+                )
+            );
+        }
+    );
+}
+
+void RealtimeController::finish_preview() {
+    const bool active = previewing_ || preview_paused_ || !preview_path_.isEmpty() ||
+                        !preview_name_.isEmpty();
+    const bool had_name = !preview_name_.isEmpty();
+    previewing_ = false;
+    preview_paused_ = false;
+    preview_path_.clear();
+    preview_name_.clear();
+    if (active) {
+        emit previewChanged();
+    }
+    if (had_name) {
+        emit previewNameChanged();
+    }
+    set_status(QStringLiteral("试听完成"));
+}
+
+void RealtimeController::fail_preview(const QString& message) {
+    const bool active = previewing_ || preview_paused_ || !preview_path_.isEmpty() ||
+                        !preview_name_.isEmpty();
+    const bool had_name = !preview_name_.isEmpty();
+    preview_ignore_stopped_ = true;
+    if (preview_player_ != nullptr) {
+        preview_player_->stop();
+    }
+    preview_ignore_stopped_ = false;
+    previewing_ = false;
+    preview_paused_ = false;
+    preview_path_.clear();
+    preview_name_.clear();
+    if (active) {
+        emit previewChanged();
+    }
+    if (had_name) {
+        emit previewNameChanged();
+    }
+    set_status(message);
+}
+
+void RealtimeController::start_preview_item(
+    const QString& path,
+    const QString& displayName
+) {
+    ensure_preview_player();
+    const bool changed = previewing_ || preview_paused_ || preview_path_ != path ||
+                         preview_name_ != displayName;
+    const bool name_changed = preview_name_ != displayName;
+    previewing_ = false;
+    preview_paused_ = false;
+    preview_path_ = path;
+    preview_name_ = displayName;
+    set_status(QStringLiteral("正在试听音色"));
+    // Stop + setSource so the new reference starts from the beginning and the
+    // previous one is released; the stopped transition here is ours, not a
+    // natural end of the media.
+    preview_ignore_stopped_ = true;
+    preview_player_->stop();
+    preview_player_->setSource(QUrl::fromLocalFile(path));
+    preview_player_->play();
+    preview_ignore_stopped_ = false;
+    if (name_changed) {
+        emit previewNameChanged();
+    }
+    if (changed) {
+        emit previewChanged();
+    }
+}
+
 void RealtimeController::previewFile(
     const QString& path,
     const QString& displayName
 ) {
     if (path.isEmpty() || !QFileInfo::exists(path)) {
+        stopPreview();
         set_status(QStringLiteral("参考音频不存在"));
         return;
     }
-    if (preview_effect_ == nullptr) {
-        preview_effect_ = new QSoundEffect(this);
-        preview_effect_->setVolume(1.0);
-        connect(
-            preview_effect_,
-            &QSoundEffect::playingChanged,
-            this,
-            [this] {
-                const bool playing = preview_effect_->isPlaying();
-                if (previewing_ != playing) {
-                    previewing_ = playing;
-                    emit previewChanged();
-                    if (!playing && !suppress_preview_finish_) {
-                        set_status(QStringLiteral("试听完成"));
-                    }
-                }
+    // Compatibility entry point: always start the requested file from 0.
+    start_preview_item(path, displayName);
+}
+
+void RealtimeController::togglePreview(
+    const QString& path,
+    const QString& displayName
+) {
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        stopPreview();
+        set_status(QStringLiteral("参考音频不存在"));
+        return;
+    }
+    ensure_preview_player();
+    if (preview_path_ == path) {
+        if (previewing_) {
+            preview_player_->pause();
+            return;
+        }
+        if (preview_paused_) {
+            if (preview_name_ != displayName) {
+                preview_name_ = displayName;
+                emit previewNameChanged();
             }
-        );
-        connect(
-            preview_effect_,
-            &QSoundEffect::statusChanged,
-            this,
-            [this] {
-                if (preview_effect_->status() == QSoundEffect::Error) {
-                    if (previewing_) {
-                        previewing_ = false;
-                        emit previewChanged();
-                    }
-                    set_status(QStringLiteral("试听失败：无法播放参考音频"));
-                }
-            }
-        );
+            preview_player_->play();
+            return;
+        }
     }
-    // Switching packs while one is already playing: stop the old reference
-    // silently so the audio follows the click instead of continuing.
-    if (preview_effect_->isPlaying()) {
-        suppress_preview_finish_ = true;
-        preview_effect_->stop();
-        suppress_preview_finish_ = false;
+    // Different file, or the same one is no longer loaded: switch silently
+    // (no "试听完成" for the interrupted item) and start the new one.
+    start_preview_item(path, displayName);
+}
+
+void RealtimeController::stopPreview() {
+    const bool had_name = !preview_name_.isEmpty();
+    const bool active = previewing_ || preview_paused_ || !preview_path_.isEmpty() ||
+                        had_name;
+    preview_ignore_stopped_ = true;
+    if (preview_player_ != nullptr) {
+        preview_player_->stop();
+        preview_player_->setSource(QUrl());
     }
-    if (preview_name_ != displayName) {
-        preview_name_ = displayName;
-        emit previewNameChanged();
-    }
-    preview_effect_->setSource(QUrl::fromLocalFile(path));
-    preview_effect_->play();
-    if (!previewing_) {
-        previewing_ = true;
+    preview_ignore_stopped_ = false;
+    previewing_ = false;
+    preview_paused_ = false;
+    preview_path_.clear();
+    preview_name_.clear();
+    if (active) {
         emit previewChanged();
     }
-    set_status(QStringLiteral("正在试听音色"));
+    if (had_name) {
+        emit previewNameChanged();
+    }
+    // Deliberately no status change: stopPreview is also used when switching
+    // or deleting a pack and must not overwrite the app status with "试听完成".
 }
 
 void RealtimeController::stop() {
@@ -842,10 +984,12 @@ void RealtimeController::stop_impl(bool drain) {
             QJsonDocument(payload).toJson(QJsonDocument::Compact) +
             QByteArrayLiteral("\n")
         );
-        // The worker bounds its own drain at 1.5 s and then exits by itself;
-        // these are only the backstops for a wedged worker.
-        stop_terminate_timer_.start(3000);
-        stop_kill_timer_.start(5000);
+        // The host bounds its own flush (input queue + model tail + playback)
+        // at about 5.4 s and then exits by itself; these are only the backstops
+        // for a wedged worker. They used to be 3 s / 5 s, which could terminate
+        // a slow-but-healthy drain before the last converted words were played.
+        stop_terminate_timer_.start(6500);
+        stop_kill_timer_.start(9000);
         return;
     }
     process_.terminate();
@@ -962,51 +1106,6 @@ void RealtimeController::setDeviceVolume(
     panda::desktop::set_endpoint_volume(name, output, scalar);
 }
 
-void RealtimeController::previewVoicePack(
-    const QString& voicePack,
-    int outputDevice
-) {
-    if (running() || previewing_ || mic_testing_) {
-        return;
-    }
-    if (voicePack.isEmpty()) {
-        set_status(QStringLiteral("请先选择音色包"));
-        return;
-    }
-
-    previewing_ = true;
-    emit previewChanged();
-    set_status(QStringLiteral("正在试听音色"));
-    preview_process_.setArguments(
-        panda::desktop::build_preview_arguments(voicePack, outputDevice)
-    );
-    preview_process_.start();
-}
-
-void RealtimeController::testMicrophone(
-    int inputDevice,
-    int outputDevice
-) {
-    if (running() || previewing_ || mic_testing_) {
-        return;
-    }
-    if (inputDevice < 0 || outputDevice < 0) {
-        set_status(QStringLiteral("请先选择输入和输出设备"));
-        return;
-    }
-
-    mic_testing_ = true;
-    emit micTestingChanged();
-    set_status(QStringLiteral("正在测试麦克风：请说话 3 秒"));
-    preview_process_.setArguments(
-        panda::desktop::build_mic_test_arguments(
-            inputDevice,
-            outputDevice
-        )
-    );
-    preview_process_.start();
-}
-
 void RealtimeController::startMicMonitor(int inputDevice) {
     if (inputDevice < 0 || running()) {
         stopMicMonitor();
@@ -1023,9 +1122,7 @@ void RealtimeController::startMicMonitor(int inputDevice) {
 
     level_input_device_ = inputDevice;
     level_process_.setArguments(QStringList{
-        QStringLiteral("-m"),
-        QStringLiteral("panda_cli"),
-        QStringLiteral("mic-level"),
+        QStringLiteral("--mic-level"),
         QStringLiteral("--input-device"),
         QString::number(inputDevice),
     });
@@ -1189,6 +1286,14 @@ void RealtimeController::consume_log_line(
     // after a silent-output report needs, so it is written out as it arrives
     // instead of being kept in memory behind a control nobody renders.
     append_event_line(line);
+
+    // Fatal worker errors are printed as "error: ..." on stderr (merged into
+    // this stream). Remember the last one so the exit handler can show the
+    // reason in the status line instead of a bare exit code.
+    const auto trimmed = line.trimmed();
+    if (trimmed.startsWith(QStringLiteral("error:"))) {
+        last_worker_error_ = trimmed.mid(6).trimmed();
+    }
 
     static const QString progress_prefix =
         QStringLiteral("[panda.progress]");

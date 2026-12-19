@@ -66,26 +66,16 @@ struct LatencySettings {
     int max_attempts = 3
 );
 
-// Keeps the denoise selector within the levels understood by the Python
-// worker. Unknown values fall back to the strongest setting.
+// Keeps the denoise selector within the levels understood by the host
+// protocol. Unknown values fall back to the strongest setting. (Passing the
+// value does not imply the native host has a denoiser wired up yet.)
 [[nodiscard]] QString clamp_denoise_level(const QString& value);
 
-// Builds the argv for `python -m panda_cli realtime ...`.
+// Builds the argv for the native panda_host.exe realtime mode.
 //
 // Kept separate from the controller so the exact command line is covered by
 // tests instead of only being observable by starting a real stream.
 [[nodiscard]] QStringList build_realtime_arguments(const RealtimeOptions& options);
-
-// Builds the argv for `python -m panda_cli preview ...`.
-[[nodiscard]] QStringList build_preview_arguments(
-    const QString& voice_pack,
-    int output_device
-);
-
-[[nodiscard]] QStringList build_mic_test_arguments(
-    int input_device,
-    int output_device
-);
 
 // True when a line from the worker carries `[panda.metrics]` JSON. Those
 // lines feed the numeric display and must stay out of the log pane, otherwise

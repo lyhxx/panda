@@ -38,7 +38,10 @@ fs::path scratch_root(const std::string& name) {
     const auto nonce = std::chrono::high_resolution_clock::now()
                            .time_since_epoch()
                            .count();
-    return fs::path("E:/code/codex-project/.tmp") /
+    // Use the per-user temp directory so the suite does not depend on a
+    // developer-specific drive letter. Unique names keep fixtures isolated
+    // across parallel/repeated runs (they are intentionally not removed).
+    return fs::temp_directory_path() / "panda-modelstore-tests" /
            ("panda-modelstore-" + name + "-" + std::to_string(nonce));
 }
 
@@ -150,6 +153,23 @@ bool create_zip(const fs::path& root, const fs::path& archive) {
     return std::system(command.str().c_str()) == 0;
 }
 
+// Archives explicit entries from base_dir. Used to reproduce what a file
+// manager writes when the user right-clicks a voice folder and chooses
+// "compress": one top-level folder wrapping the pack payload.
+bool create_zip_from(
+    const fs::path& base_dir,
+    const std::vector<std::string>& entries,
+    const fs::path& archive
+) {
+    std::ostringstream command;
+    command << "tar.exe -a -c -f " << std::quoted(archive.string())
+            << " -C " << std::quoted(base_dir.string());
+    for (const auto& entry : entries) {
+        command << ' ' << std::quoted(entry);
+    }
+    return std::system(command.str().c_str()) == 0;
+}
+
 Fixture make_fixture(
     const std::string& name,
     bool corrupt_asset,
@@ -221,6 +241,11 @@ void test_path_validation() {
     assert(panda::modelstore::validate_manifest_path(
                "assets/CON.txt"
            ).code == ErrorCode::unsafe_path);
+    // Numeric codes are what QML's PackError mirrors; appending new values
+    // must never move the existing ones.
+    static_assert(static_cast<int>(ErrorCode::not_found) == 12);
+    static_assert(static_cast<int>(ErrorCode::cancelled) == 13);
+    static_assert(static_cast<int>(ErrorCode::invalid_archive_layout) == 14);
 }
 
 void test_install_scan_and_overwrite() {
@@ -336,6 +361,395 @@ void test_validation_api() {
         manifest
     );
     assert(status.code == ErrorCode::checksum_mismatch);
+}
+
+void test_nested_single_folder_install() {
+    std::cerr << "test: nested single folder install\n";
+    const auto fixture = make_fixture("nested-valid", false);
+    const auto root = fixture.root;
+
+    // Demo Voice/<pack payload>, plus the metadata macOS and Windows add.
+    const auto parent = root / "nested-parent";
+    const auto folder = parent / "Demo Voice";
+    fs::create_directories(parent);
+    fs::copy(fixture.pack, folder, fs::copy_options::recursive);
+    write_text(folder / ".DS_Store", "junk");
+    write_text(folder / "Thumbs.db", "junk");
+    write_text(
+        folder / "__MACOSX" / "Demo Voice" / "._manifest.json",
+        "junk"
+    );
+    write_text(parent / ".DS_Store", "junk");
+    write_text(parent / "__MACOSX" / "._Demo Voice", "junk");
+    const auto nested_archive = root / "nested.zip";
+    assert(create_zip_from(parent, {"Demo Voice"}, nested_archive));
+
+    panda::modelstore::InstallOptions options;
+    panda::modelstore::Manifest manifest;
+    auto status = panda::modelstore::validate_voice_pack(
+        nested_archive,
+        options,
+        manifest
+    );
+    assert(status.ok());
+    assert(manifest.id == "test-voice");
+    assert(manifest.name == "Test Voice");
+
+    const auto voices = root / "voices";
+    panda::modelstore::InstallResult result;
+    status = panda::modelstore::install_voice_pack(
+        nested_archive,
+        voices,
+        options,
+        result
+    );
+    assert(status.ok());
+    assert(result.installed_path == voices / "test-voice");
+    assert(fs::is_regular_file(voices / "test-voice" / "manifest.json"));
+    assert(!fs::exists(voices / "test-voice" / "Demo Voice"));
+    assert(!fs::exists(voices / "test-voice" / ".DS_Store"));
+    assert(!fs::exists(voices / "test-voice" / "Thumbs.db"));
+    assert(!fs::exists(voices / "test-voice" / "__MACOSX"));
+
+    // Staging must not keep a copy of the pack around.
+    std::error_code ignored;
+    const auto staging = voices / ".staging";
+    if (fs::is_directory(staging, ignored)) {
+        assert(fs::is_empty(staging, ignored));
+    }
+
+    // Duplicate install stays refused; overwrite with the flat archive works
+    // and keeps the same identity in the library.
+    options = panda::modelstore::InstallOptions{};
+    status = panda::modelstore::install_voice_pack(
+        nested_archive,
+        voices,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::already_exists);
+    options.overwrite = true;
+    status = panda::modelstore::install_voice_pack(
+        fixture.archive,
+        voices,
+        options,
+        result
+    );
+    assert(status.ok());
+    std::vector<panda::modelstore::Manifest> manifests;
+    status = panda::modelstore::scan_voice_packs(voices, manifests);
+    assert(status.ok());
+    assert(manifests.size() == 1);
+    assert(manifests.front().id == "test-voice");
+
+    // Flat archives that also carry OS metadata stay accepted.
+    const auto flat_noisy = root / "flat-noisy";
+    fs::copy(fixture.pack, flat_noisy, fs::copy_options::recursive);
+    write_text(flat_noisy / ".DS_Store", "junk");
+    write_text(flat_noisy / "Thumbs.db", "junk");
+    write_text(flat_noisy / "__MACOSX" / "._manifest.json", "junk");
+    const auto flat_noisy_archive = root / "flat-noisy.zip";
+    assert(create_zip(flat_noisy, flat_noisy_archive));
+    panda::modelstore::Manifest flat_manifest;
+    status = panda::modelstore::validate_voice_pack(
+        flat_noisy_archive,
+        panda::modelstore::InstallOptions{},
+        flat_manifest
+    );
+    assert(status.ok());
+    assert(flat_manifest.id == "test-voice");
+}
+
+void test_unsupported_archive_layouts_are_rejected() {
+    std::cerr << "test: unsupported archive layouts\n";
+    const auto fixture = make_fixture("layout-base", false);
+    const auto root = fixture.root;
+    panda::modelstore::InstallOptions options;
+    panda::modelstore::InstallResult result;
+
+    // outer/inner/manifest.json: two levels must not be auto-descended.
+    const auto deep_parent = root / "deep-parent";
+    fs::create_directories(deep_parent / "outer");
+    fs::copy(
+        fixture.pack,
+        deep_parent / "outer" / "inner",
+        fs::copy_options::recursive
+    );
+    const auto deep = root / "deep.zip";
+    assert(create_zip_from(deep_parent, {"outer"}, deep));
+    const auto voices_deep = root / "voices-deep";
+    auto status = panda::modelstore::install_voice_pack(
+        deep,
+        voices_deep,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::invalid_archive_layout);
+    assert(status.message.find("manifest.json") != std::string::npos);
+    assert(!fs::exists(voices_deep));
+
+    // Two sibling top-level folders are ambiguous.
+    const auto siblings_parent = root / "siblings-parent";
+    fs::create_directories(siblings_parent);
+    fs::copy(
+        fixture.pack,
+        siblings_parent / "one",
+        fs::copy_options::recursive
+    );
+    fs::copy(
+        fixture.pack,
+        siblings_parent / "two",
+        fs::copy_options::recursive
+    );
+    const auto siblings = root / "siblings.zip";
+    assert(create_zip_from(siblings_parent, {"one", "two"}, siblings));
+    const auto voices_siblings = root / "voices-siblings";
+    status = panda::modelstore::install_voice_pack(
+        siblings,
+        voices_siblings,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::invalid_archive_layout);
+    assert(!fs::exists(voices_siblings));
+
+    // A pack folder plus a stray root-level file is a mixed root.
+    const auto mixed_parent = root / "mixed-parent";
+    fs::create_directories(mixed_parent);
+    fs::copy(
+        fixture.pack,
+        mixed_parent / "one",
+        fs::copy_options::recursive
+    );
+    write_text(mixed_parent / "notes.txt", "hello\n");
+    const auto mixed = root / "mixed.zip";
+    assert(create_zip_from(mixed_parent, {"one", "notes.txt"}, mixed));
+    const auto voices_mixed = root / "voices-mixed";
+    status = panda::modelstore::install_voice_pack(
+        mixed,
+        voices_mixed,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::invalid_archive_layout);
+    assert(!fs::exists(voices_mixed));
+
+    // Nothing but metadata is not a pack.
+    const auto noise_parent = root / "noise-parent";
+    fs::create_directories(noise_parent / "__MACOSX");
+    write_text(noise_parent / "__MACOSX" / "._manifest.json", "junk");
+    write_text(noise_parent / ".DS_Store", "junk");
+    const auto noise = root / "noise.zip";
+    assert(create_zip_from(noise_parent, {"__MACOSX", ".DS_Store"}, noise));
+    const auto voices_noise = root / "voices-noise";
+    status = panda::modelstore::install_voice_pack(
+        noise,
+        voices_noise,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::invalid_archive_layout);
+    assert(!fs::exists(voices_noise));
+}
+
+void test_nested_path_traversal_is_rejected() {
+    std::cerr << "test: nested path traversal\n";
+    const auto root = scratch_root("nested-traversal");
+    fs::create_directories(root);
+    const auto archive = root / "evil.zip";
+    write_stored_zip(archive, "Demo/../../escape.txt", "escape");
+
+    panda::modelstore::InstallOptions options;
+    panda::modelstore::InstallResult result;
+    const auto status = panda::modelstore::install_voice_pack(
+        archive,
+        root / "voices",
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::unsafe_path);
+    assert(!fs::exists(root / "escape.txt"));
+}
+
+void test_progress_hooks() {
+    std::cerr << "test: progress hooks\n";
+    const auto fixture = make_fixture("progress", false);
+    panda::modelstore::InstallOptions options;
+    std::vector<panda::modelstore::InstallProgress> seen;
+    options.hooks.progress = [&seen](const panda::modelstore::InstallProgress& item) {
+        seen.push_back(item);
+    };
+    panda::modelstore::InstallResult result;
+    const auto status = panda::modelstore::install_voice_pack(
+        fixture.archive,
+        fixture.root / "voices",
+        options,
+        result
+    );
+    assert(status.ok());
+    assert(!seen.empty());
+    assert(seen.front().stage == panda::modelstore::InstallStage::preparing);
+    assert(seen.front().percent == 0);
+    assert(seen.back().stage == panda::modelstore::InstallStage::done);
+    assert(seen.back().percent == 100);
+    bool saw_extracting = false;
+    bool saw_validating = false;
+    bool saw_committing = false;
+    int previous = 0;
+    for (const auto& item : seen) {
+        assert(item.percent >= previous);
+        previous = item.percent;
+        saw_extracting = saw_extracting ||
+                         item.stage == panda::modelstore::InstallStage::extracting;
+        saw_validating = saw_validating ||
+                         item.stage == panda::modelstore::InstallStage::validating;
+        saw_committing = saw_committing ||
+                         item.stage == panda::modelstore::InstallStage::committing;
+    }
+    assert(saw_extracting);
+    assert(saw_validating);
+    assert(saw_committing);
+}
+
+void test_cancel_preserves_installed_pack_and_cleans_staging() {
+    std::cerr << "test: cooperative cancel\n";
+    const auto fixture = make_fixture("cancel-base", false);
+    const auto root = fixture.root;
+    const auto voices = root / "voices";
+    panda::modelstore::InstallOptions options;
+    panda::modelstore::InstallResult result;
+    auto status = panda::modelstore::install_voice_pack(
+        fixture.archive,
+        voices,
+        options,
+        result
+    );
+    assert(status.ok());
+
+    // Build a valid replacement pack with the same id but different content,
+    // so an unwanted overwrite would be visible in the installed copy.
+    const auto incoming_pack = root / "incoming-pack";
+    fs::copy(fixture.pack, incoming_pack, fs::copy_options::recursive);
+    write_text(
+        incoming_pack / "assets" / "register.json",
+        "{\"incoming\":true}\n"
+    );
+    {
+        std::ifstream input(incoming_pack / "manifest.json", std::ios::binary);
+        json document;
+        input >> document;
+        std::string digest;
+        assert(panda::crypto::sha256_file(
+                   incoming_pack / "assets" / "register.json",
+                   digest
+               ).ok());
+        for (auto& entry : document["files"]) {
+            if (entry["path"] == "assets/register.json") {
+                entry["size"] = fs::file_size(
+                    incoming_pack / "assets" / "register.json"
+                );
+                entry["sha256"] = digest;
+            }
+        }
+        write_text(incoming_pack / "manifest.json", document.dump(2));
+    }
+    const auto incoming_archive = root / "incoming.zip";
+    assert(create_zip(incoming_pack, incoming_archive));
+
+    // Cancelling before anything starts installs nothing and creates nothing.
+    options = panda::modelstore::InstallOptions{};
+    options.hooks.cancelled = [] { return true; };
+    const auto untouched = root / "voices-never-created";
+    status = panda::modelstore::install_voice_pack(
+        fixture.archive,
+        untouched,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::cancelled);
+    assert(!fs::exists(untouched));
+
+    // Cancel once validation is reached: the old pack must survive intact and
+    // the staging directory must be emptied.
+    bool cancel_requested = false;
+    options = panda::modelstore::InstallOptions{};
+    options.overwrite = true;
+    options.hooks.progress = [&cancel_requested](
+                                 const panda::modelstore::InstallProgress& item
+                             ) {
+        if (item.stage == panda::modelstore::InstallStage::validating) {
+            cancel_requested = true;
+        }
+    };
+    options.hooks.cancelled = [&cancel_requested] { return cancel_requested; };
+    status = panda::modelstore::install_voice_pack(
+        incoming_archive,
+        voices,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::cancelled);
+    assert(cancel_requested);
+    assert(fs::is_regular_file(voices / "test-voice" / "assets" / "register.json"));
+    {
+        std::ifstream input(
+            voices / "test-voice" / "assets" / "register.json",
+            std::ios::binary
+        );
+        const std::string contents(
+            (std::istreambuf_iterator<char>(input)),
+            std::istreambuf_iterator<char>()
+        );
+        assert(contents == "{\"id\":\"test-voice\"}\n");
+    }
+    std::error_code ignored;
+    const auto staging = voices / ".staging";
+    if (fs::is_directory(staging, ignored)) {
+        assert(fs::is_empty(staging, ignored));
+    }
+    const auto backup = voices / ".backup";
+    if (fs::is_directory(backup, ignored)) {
+        assert(fs::is_empty(backup, ignored));
+    }
+
+    // Cancelling as soon as extraction begins also aborts cleanly.
+    cancel_requested = false;
+    options = panda::modelstore::InstallOptions{};
+    options.overwrite = true;
+    options.hooks.progress = [&cancel_requested](
+                                 const panda::modelstore::InstallProgress& item
+                             ) {
+        if (item.stage == panda::modelstore::InstallStage::extracting) {
+            cancel_requested = true;
+        }
+    };
+    options.hooks.cancelled = [&cancel_requested] { return cancel_requested; };
+    status = panda::modelstore::install_voice_pack(
+        incoming_archive,
+        voices,
+        options,
+        result
+    );
+    assert(status.code == ErrorCode::cancelled);
+    {
+        std::ifstream input(
+            voices / "test-voice" / "assets" / "register.json",
+            std::ios::binary
+        );
+        const std::string contents(
+            (std::istreambuf_iterator<char>(input)),
+            std::istreambuf_iterator<char>()
+        );
+        assert(contents == "{\"id\":\"test-voice\"}\n");
+    }
+    if (fs::is_directory(staging, ignored)) {
+        assert(fs::is_empty(staging, ignored));
+    }
+    // After the cancelled overwrites the library still lists the old pack.
+    std::vector<panda::modelstore::Manifest> manifests;
+    status = panda::modelstore::scan_voice_packs(voices, manifests);
+    assert(status.ok());
+    assert(manifests.size() == 1);
 }
 
 void test_archive_path_traversal_is_rejected() {
@@ -520,6 +934,11 @@ int main() {
     report("install-scan-overwrite", test_install_scan_and_overwrite);
     report("checksum-atomic", test_checksum_failure_is_atomic);
     report("validation-api", test_validation_api);
+    report("nested-install", test_nested_single_folder_install);
+    report("layout-rejections", test_unsupported_archive_layouts_are_rejected);
+    report("nested-traversal", test_nested_path_traversal_is_rejected);
+    report("progress-hooks", test_progress_hooks);
+    report("cancel-install", test_cancel_preserves_installed_pack_and_cleans_staging);
     report("archive-traversal", test_archive_path_traversal_is_rejected);
     report("schema-mismatch", test_schema_mismatch_blocks_overwrite);
     report("remove-pack", test_remove_voice_pack);
@@ -532,4 +951,3 @@ int main() {
     std::cout << "PANDA_CORE_TESTS_COMPLETE" << std::endl;
     return 0;
 }
-

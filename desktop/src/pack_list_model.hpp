@@ -6,11 +6,14 @@
 #include <QAbstractListModel>
 #include <QFileSystemWatcher>
 #include <QHash>
+#include <QThreadPool>
 #include <QString>
 #include <QTimer>
 #include <QVariant>
 
+#include <atomic>
 #include <filesystem>
+#include <memory>
 #include <vector>
 
 class PackListModel final : public QAbstractListModel {
@@ -22,6 +25,11 @@ class PackListModel final : public QAbstractListModel {
     Q_PROPERTY(bool lastErrorIsAlreadyInstalled READ lastErrorIsAlreadyInstalled NOTIFY lastErrorChanged)
     Q_PROPERTY(QString lastMessage READ lastMessage NOTIFY lastMessageChanged)
     Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
+    Q_PROPERTY(bool installBusy READ installBusy NOTIFY installStateChanged)
+    Q_PROPERTY(bool installCancelling READ installCancelling NOTIFY installStateChanged)
+    Q_PROPERTY(QString installStage READ installStage NOTIFY installStageChanged)
+    Q_PROPERTY(int installProgress READ installProgress NOTIFY installProgressChanged)
+    Q_PROPERTY(QString installResult READ installResult NOTIFY installStateChanged)
 
 public:
     enum Role {
@@ -51,6 +59,7 @@ public:
     Q_ENUM(PackError)
 
     explicit PackListModel(QObject* parent = nullptr);
+    ~PackListModel() override;
 
     [[nodiscard]] int rowCount(
         const QModelIndex& parent = QModelIndex()
@@ -70,12 +79,27 @@ public:
     [[nodiscard]] QString lastMessage() const;
     [[nodiscard]] QString filter() const;
     void setFilter(const QString& value);
+    [[nodiscard]] bool installBusy() const;
+    [[nodiscard]] bool installCancelling() const;
+    [[nodiscard]] QString installStage() const;
+    [[nodiscard]] int installProgress() const;
+    [[nodiscard]] QString installResult() const;
     // Resolves a pack folder back to its human-readable name so the UI can
     // show the Chinese name instead of the pinyin folder id.
     [[nodiscard]] Q_INVOKABLE QString displayNameForFolder(const QString& folderPath) const;
 
     Q_INVOKABLE void refresh();
+    // Synchronous and blocking; kept for compatibility with existing callers.
+    // New UI code should use installPackAsync().
     Q_INVOKABLE bool installPack(const QString& archivePath, bool overwrite);
+    // Runs the install on a worker thread and returns whether it started.
+    // Progress arrives through installStage/installProgress; completion is
+    // reported by installFinished() after the model and messages are updated.
+    Q_INVOKABLE bool installPackAsync(const QString& archivePath, bool overwrite);
+    // Cooperative cancel request. Returns false when no install is running.
+    // Extraction is interrupted by terminating tar.exe and staging is removed;
+    // once the final commit rename has started the install finishes normally.
+    Q_INVOKABLE bool cancelInstall();
     Q_INVOKABLE bool removePack(const QString& packId);
     Q_INVOKABLE void clearMessages();
     // Checks the unfiltered set, so hiding a pack with the search box does not
@@ -103,6 +127,15 @@ signals:
     void lastErrorChanged();
     void lastMessageChanged();
     void filterChanged();
+    // installBusy, installCancelling or installResult changed.
+    void installStateChanged();
+    // installStage changed (localised stage label; empty while idle).
+    void installStageChanged();
+    // installProgress changed (-1 while idle, otherwise 0..100 estimate).
+    void installProgressChanged();
+    // Emitted on the main thread after an install has finished and the model
+    // refresh plus lastMessage/lastError updates are complete.
+    void installFinished(bool success, bool cancelled);
     // The library changed outside of this process: someone added, removed or
     // replaced a pack folder in the file manager. Emitted after every rescan
     // so QML can re-check a selection that may have just disappeared.
@@ -114,8 +147,23 @@ private:
         std::filesystem::path path;
     };
 
+    struct InstallOutcome {
+        bool ok{false};
+        bool cancelled{false};
+        int errorCode{0};
+        QString errorMessage;
+        QString packName;
+    };
+
     void set_error(panda::ErrorCode code, const QString& message);
+    // Errors caused by an install/remove action stay visible across the
+    // watcher-triggered rescans our own staging writes provoke, until the
+    // user dismisses them or another action replaces them.
+    void set_action_error(panda::ErrorCode code, const QString& message);
     void set_message(const QString& value);
+    void set_install_progress(const QString& stage, int progress);
+    void apply_install_progress(quint64 generation, int stage, int percent);
+    void finish_install(const InstallOutcome& outcome);
     void apply_filter();
     void watch_voices_root();
 
@@ -128,5 +176,13 @@ private:
     QString filter_;
     QFileSystemWatcher watcher_;
     QTimer refresh_timer_;
+    QThreadPool install_pool_;
+    std::shared_ptr<std::atomic<bool>> install_cancel_;
+    quint64 install_generation_{0};
+    bool install_busy_{false};
+    bool install_cancelling_{false};
+    QString install_stage_;
+    int install_progress_{-1};
+    QString install_result_;
+    bool action_error_{false};
 };
-

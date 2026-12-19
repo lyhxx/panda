@@ -20,14 +20,16 @@ Popup {
     width: 400
     padding: Theme.space5
     anchors.centerIn: Overlay.overlay
-    closePolicy: Popup.CloseOnEscape
+    // Matches onClosed below and standard confirm UX: Esc or clicking the dim
+    // backdrop dismisses without confirming; dialog buttons still work.
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     Overlay.modal: Rectangle {
         color: Theme.scrim
     }
 
     background: GlassSheet {
-        radius: Theme.radiusCard
+        radius: Theme.radiusWindow
     }
 
     contentItem: ColumnLayout {

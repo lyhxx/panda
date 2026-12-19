@@ -5,4 +5,4 @@ it through setuptools' dynamic version, so a release only ever edits this one
 file.
 """
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

@@ -15,7 +15,7 @@ struct Version {
 // project(VERSION), and scripts/package_windows.ps1 reads it for the package
 // manifest — bump it here and nowhere else.
 [[nodiscard]] constexpr Version version() noexcept {
-    return Version{1, 0, 0};
+    return Version{2, 0, 0};
 }
 
 [[nodiscard]] std::string_view version_string() noexcept;
